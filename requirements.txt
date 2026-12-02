@@ -1,0 +1,10 @@
+# Maßgebliche Abhängigkeitsdatei (lokal und Streamlit Community Cloud). Python 3.11.
+# Getestet mit den angegebenen Mindestversionen; nur direkt verwendete Pakete.
+streamlit>=1.68,<2
+anthropic>=2.16,<3
+pypdf>=7.2,<8
+cryptography>=46          # für AES-verschlüsselte (rechtegeschützte) Geschäftsberichte
+reportlab>=5.1,<6
+pandas>=2.2
+altair>=5
+pydantic>=2.7,<3

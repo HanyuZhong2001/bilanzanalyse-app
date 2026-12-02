@@ -1,0 +1,6 @@
+Wir prüfen Variante A für unsere Bilanzanalyse-App auf dem vorhandenen Team-Standard-Zugang.
+Erkläre zuerst, welche Artifact-Laufzeit und welche integrierte Claude-Funktion du in dieser Sitzung tatsächlich verwenden kannst. Eine Chatantwort über ein separat angehängtes PDF zählt nicht als Appfunktion.
+Für einen späteren kleinen Funktionstest benötigen wir ein interaktives Artifact mit einem eigenen PDF-Upload in seiner Oberfläche. Es soll aus einem kleinen echten PDF drei Rohfelder mit Jahr, Einheit, PDF-Seite und Beleg vorschlagen, die der Nutzer korrigieren und bestätigen kann. Eine feste Rechenfunktion soll danach eine freigegebene Beispielkennzahl berechnen.
+Erfinde keinen API-Zugang und keine erfolgreiche Extraktion. Wenn eine dieser Funktionen hier nicht verfügbar ist, sage genau welche und zeige keine Beispieldaten als gelesene Berichtswerte.
+Erkläre außerdem, wie wir das Artifact innerhalb unserer Kursorganisation teilen, den Zustand beziehungsweise Quelltext sichern und es nach Ende unseres Zugangs demonstrieren könnten. Kennzeichne Punkte, die nur ein praktischer Test oder ein Owner klären kann.
+Diese Nachricht ist zunächst eine Machbarkeitsprüfung. Beginne die App erst, wenn wir den Funktionstest beauftragen.

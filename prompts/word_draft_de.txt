@@ -1,0 +1,29 @@
+Erstelle eine editierbare deutsche Word-Arbeitsfassung (.docx) für unsere Gruppenarbeit zur Bilanzanalyse-App. Wir brauchen jetzt ein brauchbares Schreibgerüst mit bereits gesicherten Grundlagen, keine vorgetäuschte fertige Seminararbeit.
+
+Verwende die beigefügten Dateien „Gliederung Bilananalyse-App.pdf“, die Aufgabenbeschreibung, Emmas „Brainstorming Bilanzanalyse-App – Stand 01.12.2026“ und unsere aktuelle Entscheidungsdatei. Prüfe, welche Anhänge du tatsächlich vorliegen hast. Behaupte nicht, fehlende Dateien gelesen zu haben. Stelle nur unverzichtbare Rückfragen; verwende sonst klare Platzhalter [OFFEN], [ZU BESTÄTIGEN], [SCREENSHOT EINFÜGEN] oder [TEST NOCH DURCHZUFÜHREN].
+
+Zweck und Zielgruppe: Praktikanten einer Kreditabteilung sollen einen nachvollziehbaren Analysevorschlag aus einem Geschäftsbericht erhalten und mit der Anleitung selbstständig arbeiten können. Eine erfahrene Person prüft das Ergebnis. Die Arbeit verbindet Benutzerleitfaden, fachliche Begründung, Entwicklung und Validierung.
+
+Gesichert: Hanna verantwortet Code und technische Integration. Noch als Arbeitsannahmen und nicht als bereits beschlossene Teamentscheidung darstellen: Python/Streamlit mit Anthropic-API; IFRS-Konzernabschlüsse als Kern; adidas als erster Entwicklungsfall, Henkel und Beiersdorf als Prüffälle. Die Referenzanalysen gelten erst nach fachlicher Prüfung als freigegeben. Architektur: KI extrahiert belegte Rohwerte; Menschen bestätigen Zahlen und fachliche Bereinigungsentscheidungen; fester Code berechnet die freigegebenen Kennzahlen. HGB, qualitative Bilanzpolitik, ESG und Gesamturteil hinsichtlich geplanter, realisierter und ausgeschlossener Funktionen klar unterscheiden. Fehlende Werte werden nicht erfunden.
+
+Übernimm diese Kapitel mit folgendem Planumfang für den späteren Haupttext:
+1 Einleitung und Zielsetzung 1 Seite
+2 Fachliche Grundlage als Anforderungskatalog 1,5 Seiten
+3 Konzeption der App 2 Seiten
+4 Entwicklung mit Claude 2,5 Seiten
+5 Funktionsweise und Features 2,5 Seiten
+6 Qualitätssicherung und Validierung 2 Seiten
+7 Grenzen Risiken und Verantwortung 1 Seite
+8 Fazit und Ausblick 1 Seite
+9 Arbeitsteilung im Team 0,5 Seiten
+Ziel sind 14 Seiten Haupttext mit der erlaubten Abweichung von einer Seite. Deckblatt, Verzeichnisse, Literatur, Anhang und Erklärungen zählen nicht zum Haupttext. Die Seitenbudgets sind Planung; fülle sie jetzt nicht mit Wiederholungen.
+
+Schreibe nur belegte Grundlagen und das klar gekennzeichnete Zielkonzept als Fließtext. Kapitel 4 erhält ein ausfüllbares Iterationsprotokoll; Kapitel 5 einen Bedienungsablauf mit Eingaben, Datenprüfung, Bereinigungsbestätigung, Ergebnis, Export und Fehlerfällen sowie Screenshotplatzhaltern. Kapitel 6 erhält eine leere Vergleichstabelle für Excel und App sowie konkrete geplante Prüffälle. Keine erfundenen Testwerte, Nutzerbeobachtungen, Zeitersparnisse, fertigen Funktionen oder erfolgreichen Tests. Kapitel 8 bleibt bis zur Validierung weitgehend offen. Die Zuständigkeiten der anderen beiden Mitglieder bleiben bis zur Vereinbarung offen.
+
+Die Anleitung ist besonders in Kapitel 5 auszuarbeiten und durch die Erklärungen aus Kapitel 2 und 3 zu ergänzen. Sie muss ohne Vorführung verständlich werden. Ein zusätzliches separates Handbuch ist in den vorliegenden Anforderungen nicht gefordert.
+
+Anhang vorbereiten: zentrale Originalprompts und Antworten mit Version, weitere Screenshots, Quellen der Referenzdaten, Erklärvideo-Link/QR-Platzhalter und KI-Nutzungserklärung mit [HOCHSCHULVORLAGE PRÜFEN]. Vermerke bei den Abgaben, dass das dreiminütige MySimpleshow-Video als MP4 einzureichen ist; ein Link ersetzt die Datei nicht. Präsentation: 30 Minuten, ungefähr 20 Folien.
+
+Formalia: Übernimm nachweislich vorliegende Hochschulvorgaben. Falls Schrift, Ränder und Zeilenabstand nicht vorliegen, verwende vorläufig A4, eine gut lesbare einheitliche Schrift von 11 bis 12 Punkt, 1,15-fachen Zeilenabstand und 2,5 cm Ränder. Kennzeichne diese Einstellungen in einem Kommentar als provisorische Layoutentscheidung, nicht als Vorgabe des Dozenten. Nutze echte Word-Formatvorlagen, automatische Seitenzahlen und ein aktualisierbares Inhaltsverzeichnis. Deckblatt mit ausfüllbaren Feldern für Namen, Matrikelnummern, Modul, Semester und Datum. Platziere Quellen direkt bei den fachlichen Aussagen; keine erfundenen Literaturangaben oder Seitenzahlen. Eine endgültige Seitenprüfung erfolgt nach Ergänzung der Inhalte in Word.
+
+Erzeuge jetzt die Arbeitsfassung und exportiere sie als .docx. Gib danach kurz an, welche Quellen tatsächlich verwendet wurden und welche entscheidenden Inhalte wir selbst noch ergänzen müssen.

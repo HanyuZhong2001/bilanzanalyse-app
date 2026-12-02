@@ -1,0 +1,31 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# Local secrets and preferences
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+CLAUDE.local.md
+.claude/settings.local.json
+# Private inputs, raw sessions, and generated outputs
+.local/
+data/raw/
+data/extracted/
+outputs/
+*.log
+# OS files
+.DS_Store
+# Laufzeit-Uploads und Exporte (die App speichert Uploads nur im Arbeitsspeicher)
+uploads/
+*.pdf
+!docs/**/*.pdf
+# Streamlit Secrets: nur die Vorlage wird versioniert
+!.streamlit/secrets.toml.example
