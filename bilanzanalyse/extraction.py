@@ -1,41 +1,58 @@
-"""KI-Extraktion über die offizielle Anthropic API (serverseitig).
+"""KI-Extraktion über die offizielle Anthropic API (serverseitig), mehrstufig.
 
-Ablauf:
-1. `build_user_content` setzt den Text der ausgewählten Seiten mit Seitenmarken zusammen.
-2. `call_model` ruft die API mit strikt strukturierter Ausgabe (Pydantic-Schema) auf.
-3. `apply_result` wandelt die Antwort in `ExtractedValue`-Objekte um, parst Zahlen
-   regelbasiert und prüft Belegtexte technisch gegen den PDF-Text.
+Stufen (je Dokument):
+1. Haupttabellen: Konzernbilanz, Konzern-GuV, Kapitalflussrechnung (Seiten aus `report_frame.select_pages`).
+2. Anhang: gezielt gesuchte Anhangseiten (Suchbegriffe je Feld, begrenzte Seitenzahl) für Anhangfelder
+   und in Stufe 1 offen gebliebene Felder.
 
-Hinweis: Native Citations und strukturierte Ausgabe sind nicht kombinierbar.
-Deshalb gibt das Modell Seite und Beleg selbst aus; diese Angaben werden hier
-gegen den Originaltext geprüft (technische Fundstellenprüfung, keine fachliche Prüfung).
-Diese Datei enthält keine Kennzahlenberechnung.
+Je Aufruf wird ein Cache-Schlüssel aus Dokument-Hash, Prompt-/Schemaversion, Modell, Effort, Seiten und
+Feldliste gebildet. Gleiche Anfragen werden nicht erneut gesendet (auch nicht bei Navigation).
+
+Native Citations und strukturierte Ausgabe sind nicht kombinierbar. Das Modell gibt Seite und Beleg
+selbst aus; `evidence_check` prüft diese Angaben technisch gegen den PDF-Text. Diese Prüfung ist keine
+fachliche Bestätigung. Diese Datei enthält keine Kennzahlenberechnung und erhält keine Referenzwerte.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from dataclasses import dataclass, field
 from importlib import resources
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
 from . import config
+from .fields import FIELD_BY_ID, KIND_COUNT, KIND_PER_SHARE, KIND_STOCK, STAGE_MAIN, STAGE_NOTES, FieldDef, \
+    extraction_fields, fields_for_stage
 from .models import (
+    AV_MISSING,
+    AV_NOT_APPLICABLE,
+    AV_NOT_SEPARATE,
+    AV_VALUE,
     CHECK_FOUND,
+    CHECK_NONE,
     CHECK_NOT_FOUND,
     CHECK_PARTIAL,
-    FIELD_CATALOG,
+    CHECK_ROW,
     STATUS_AUTO,
     STATUS_MISSING,
     STATUS_UNCLEAR,
     AnalysisCase,
     ExtractedValue,
+    SourceDocument,
 )
 from .numbers import number_variants, parse_number
 from .pdf_reader import PdfDocument
+from .units import normalize_unit_text
 
-PROMPT_VERSION = "extraction_v1"
-FieldId = Literal[tuple(f.field_id for f in FIELD_CATALOG)]  # type: ignore[valid-type]
+PROMPT_VERSION = "extraction_v2"
+SCHEMA_VERSION = "schema_v2"
+MAX_NOTE_PAGES = 12
+MAX_CHARS_PER_CALL = 160_000  # Textmengenbegrenzung je Aufruf
+
+FieldId = Literal[tuple(f.field_id for f in extraction_fields())]  # type: ignore[valid-type]
 
 
 # --------------------------------------------------------------------------
@@ -60,9 +77,12 @@ class MetaOut(BaseModel):
 class ItemOut(BaseModel):
     field_id: FieldId  # type: ignore[valid-type]
     fiscal_year: int
+    availability: Literal["wert", "nicht_separat", "nicht_anwendbar"]
     label_original: str
     value_as_printed: str
     unit_as_printed: str
+    contained_in: str
+    restated: bool
     pdf_page: int
     evidence: str
     note: str
@@ -84,6 +104,19 @@ class ExtractionError(Exception):
     """Verständliche Fehlermeldung für die Oberfläche."""
 
 
+@dataclass
+class StageRun:
+    stage: str
+    doc_role: str
+    pages: list[int]
+    field_ids: list[str]
+    cache_key: str
+    cached: bool = False
+    info: dict = field(default_factory=dict)
+    error: Optional[str] = None
+    chars: int = 0
+
+
 # --------------------------------------------------------------------------
 # Anfrage
 # --------------------------------------------------------------------------
@@ -91,18 +124,30 @@ def system_prompt() -> str:
     return resources.files("bilanzanalyse.prompts").joinpath(f"{PROMPT_VERSION}.txt").read_text(encoding="utf-8")
 
 
-def build_user_content(doc: PdfDocument, pages: list[int]) -> str:
-    fields = "\n".join(f"- {f.field_id} ({f.statement}): {f.description}" for f in FIELD_CATALOG)
-    blocks = []
+def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef], stage: str) -> tuple[str, int]:
+    flist = "\n".join(f"- {f.field_id} [{f.statement}]: {f.name}. {f.description}"
+                      + (f" Typische Sammelposition, falls nicht separat: {f.contained_in_hint}." if f.contained_in_hint
+                         else "")
+                      + (" Angabe als Betrag je Aktie." if f.kind == KIND_PER_SHARE else "")
+                      + (" Angabe als Stückzahl." if f.kind == KIND_COUNT else "")
+                      for f in fields)
+    blocks, used = [], 0
     for p in pages:
         printed = doc.printed_label(p) or "unbekannt"
         text = doc.page_text(p).replace("</seite>", "")
+        if used + len(text) > MAX_CHARS_PER_CALL:
+            break
+        used += len(text)
         blocks.append(f'<seite pdf="{p}" gedruckt="{printed}">\n{text}\n</seite>')
-    return (
-        f"Dokument: {doc.filename} ({doc.page_count} PDF-Seiten). Die folgenden {len(pages)} Seiten wurden "
-        "per Textsuche als mögliche Konzern-Abschlussseiten ausgewählt.\n\n"
-        f"Gesuchte Positionen:\n{fields}\n\n" + "\n\n".join(blocks)
-    )
+    stage_label = "Haupttabellen" if stage == STAGE_MAIN else "Anhang"
+    head = (f"Stufe: {stage_label}. Dokument: {doc.filename} ({doc.page_count} PDF-Seiten). Die folgenden "
+            f"{len(blocks)} Seiten wurden per Textsuche ausgewählt.\n\nGesuchte Positionen:\n{flist}\n\n")
+    return head + "\n\n".join(blocks), used
+
+
+def cache_key(doc_hash: str, stage: str, pages: list[int], field_ids: list[str], model: str, effort: str) -> str:
+    payload = json.dumps([doc_hash, PROMPT_VERSION, SCHEMA_VERSION, model, effort, stage, pages, sorted(field_ids)])
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def call_model(user_content: str, client=None, model: Optional[str] = None) -> tuple[ExtractionOut, dict]:
@@ -126,7 +171,6 @@ def call_model(user_content: str, client=None, model: Optional[str] = None) -> t
     )
     try:
         if model in config.FALLBACK_CAPABLE_MODELS:
-            # Serverseitige Ausweichlösung, falls ein Sicherheitsfilter die Anfrage ablehnt.
             response = client.beta.messages.parse(
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
             )
@@ -161,55 +205,148 @@ def call_model(user_content: str, client=None, model: Optional[str] = None) -> t
         "input_tokens": getattr(usage, "input_tokens", None),
         "output_tokens": getattr(usage, "output_tokens", None),
         "prompt_version": PROMPT_VERSION,
+        "schema_version": SCHEMA_VERSION,
     }
     return parsed, info
+
+
+# --------------------------------------------------------------------------
+# Anhangseiten suchen
+# --------------------------------------------------------------------------
+NOTES_START = re.compile(r"(konzernanhang|anhang zum konzernabschluss|notes to the consolidated)", re.I)
+
+
+def select_note_pages(doc: PdfDocument, fields: list[FieldDef], exclude: list[int],
+                      max_pages: int = MAX_NOTE_PAGES) -> tuple[list[int], list[dict]]:
+    """Bewertet alle Seiten nach den Suchbegriffen der offenen Anhangfelder (deterministisch)."""
+    scores = []
+    for p in range(1, doc.page_count + 1):
+        if p in exclude:
+            continue
+        low = doc.page_text(p).lower()
+        if len(low) < 200:
+            continue
+        hit_fields = []
+        score = 0
+        for f in fields:
+            hits = sum(1 for h in f.hints if h.lower() in low)
+            if hits >= min(2, len(f.hints)) and hits:
+                hit_fields.append(f.field_id)
+                score += hits
+        if not hit_fields:
+            continue
+        digits = len(re.findall(r"\d[\d.,]{2,}", low))
+        score += min(digits, 60) / 20
+        if NOTES_START.search(low):
+            score += 1
+        scores.append({"pdf_page": p, "score": round(score, 1), "fields": hit_fields})
+    scores.sort(key=lambda s: -s["score"])
+    chosen: list[int] = []
+    covered: dict[str, int] = {}
+    for s in scores:  # zuerst Abdeckung je Feld (max. 2 Seiten je Feld), dann Rest nach Score
+        if len(chosen) >= max_pages:
+            break
+        if any(covered.get(f, 0) < 2 for f in s["fields"]):
+            chosen.append(s["pdf_page"])
+            for f in s["fields"]:
+                covered[f] = covered.get(f, 0) + 1
+    return sorted(chosen), scores[:40]
 
 
 # --------------------------------------------------------------------------
 # Auswertung der Antwort
 # --------------------------------------------------------------------------
 def _norm(s: str) -> str:
-    s = s.replace("−", "-").replace("–", "-").replace(" ", " ")
+    s = (s or "").replace("−", "-").replace("–", "-").replace(" ", " ")
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
-UNIT_MAP = [
-    (r"mrd|billion", "Mrd."),
-    (r"mio|million|\bm\b|€m|eur ?m", "Mio."),
-    (r"tsd|tausend|teur|thousand|t€|k€", "Tsd."),
-]
-CURRENCY_MAP = [(r"eur|€|euro", "EUR"), (r"usd|\$|dollar", "USD"), (r"chf|franken", "CHF"), (r"gbp|£", "GBP")]
-
-
-def normalize_unit(text: str) -> tuple[Optional[str], Optional[str]]:
-    low = (text or "").lower()
-    unit = next((u for p, u in UNIT_MAP if re.search(p, low)), None)
-    cur = next((c for p, c in CURRENCY_MAP if re.search(p, low)), None)
-    if unit is None and cur is not None:
-        unit = "Einheiten"
-    return unit, cur
-
-
 def evidence_check(doc: PdfDocument, item: ItemOut, sent_pages: list[int]) -> str:
+    """Technische Fundstellenprüfung: Betrag und Bezeichnung auf der angegebenen Seite."""
+    if item.availability != "wert":
+        return CHECK_NONE
     if item.pdf_page not in sent_pages:
         return CHECK_NOT_FOUND
-    page = _norm(doc.page_text(item.pdf_page))
-    number_found = any(_norm(v) in page for v in number_variants(item.value_as_printed))
+    raw = doc.page_text(item.pdf_page)
+    page = _norm(raw)
+    variants = [_norm(v) for v in number_variants(item.value_as_printed)]
+    number_found = any(v and v in page for v in variants)
     label = _norm(item.label_original)[:25]
     label_found = bool(label) and label in page
     if number_found and label_found:
+        for line in raw.splitlines():
+            nl = _norm(line)
+            if label[:15] in nl and any(v and v in nl for v in variants):
+                return CHECK_ROW
         return CHECK_FOUND
     if number_found:
         return CHECK_PARTIAL
     return CHECK_NOT_FOUND
 
 
-def apply_result(case: AnalysisCase, doc: PdfDocument, result: ExtractionOut, info: dict,
-                 sent_pages: list[int], convention: str) -> None:
-    """Antwort in den Analysefall übernehmen (überschreibt vorhandene Werte des Falls)."""
+def result_to_values(doc: PdfDocument, src: SourceDocument, result: ExtractionOut, info: dict,
+                     sent_pages: list[int], convention: str, case_unit: Optional[str],
+                     case_cur: Optional[str]) -> tuple[list[ExtractedValue], list[str]]:
     source = f"KI ({info.get('model')}, Prompt {info.get('prompt_version')})"
+    values: list[ExtractedValue] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for item in result.items:
+        key = f"{item.field_id}|{item.fiscal_year}"
+        if key in seen:
+            warnings.append(f"Doppelte Angabe für {item.field_id} {item.fiscal_year} verworfen.")
+            continue
+        seen.add(key)
+        fdef = FIELD_BY_ID.get(item.field_id)
+        unit, cur = normalize_unit_text(item.unit_as_printed)
+        notes = [item.note] if item.note else []
+        status = STATUS_AUTO
+        avail = {"wert": AV_VALUE, "nicht_separat": AV_NOT_SEPARATE, "nicht_anwendbar": AV_NOT_APPLICABLE}[
+            item.availability]
+        value = None
+        if avail == AV_VALUE:
+            value = parse_number(item.value_as_printed, convention)
+            if value is None:
+                status = STATUS_UNCLEAR
+                notes.append(f"Betrag '{item.value_as_printed}' nicht eindeutig lesbar.")
+        if fdef and fdef.kind == KIND_PER_SHARE:
+            unit = f"{cur or case_cur or 'EUR'} je Aktie"
+        elif fdef and fdef.kind == KIND_COUNT:
+            unit = unit_count(item.unit_as_printed)
+        check = evidence_check(doc, item, sent_pages)
+        if check == CHECK_NOT_FOUND:
+            status = STATUS_UNCLEAR
+            notes.append("Betrag nicht auf der angegebenen PDF-Seite gefunden.")
+        if fdef and fdef.is_amount and cur and case_cur and cur != case_cur:
+            status = STATUS_UNCLEAR
+            notes.append(f"Abweichende Währung '{item.unit_as_printed}' – keine Umrechnung.")
+        values.append(ExtractedValue(
+            field_id=item.field_id, fiscal_year=item.fiscal_year,
+            stichtag=f"31.12.{item.fiscal_year}" if fdef and fdef.kind == KIND_STOCK else None,
+            label_original=item.label_original, value_original=value,
+            value_as_printed=item.value_as_printed or None,
+            currency=cur or case_cur, unit=unit or case_unit, pdf_page=item.pdf_page,
+            printed_page=doc.printed_label(item.pdf_page), evidence=(item.evidence or "")[:300], source=source,
+            source_doc_id=src.doc_id, source_doc_hash=src.doc_hash, source_filename=src.filename,
+            status=status, availability=avail, contained_in=item.contained_in or "", restated=item.restated,
+            evidence_check=check, note=" ".join(notes).strip(),
+        ))
+    return values, warnings
 
-    # Berichtsrahmen: KI-Angabe mit Heuristik abgleichen
+
+def unit_count(text: str) -> str:
+    low = (text or "").lower()
+    if "mrd" in low or "billion" in low:
+        return "Mrd. Stück"
+    if "mio" in low or "million" in low:
+        return "Mio. Stück"
+    if "tsd" in low or "tausend" in low or "thousand" in low:
+        return "Tsd. Stück"
+    return "Stück"
+
+
+def apply_meta(case: AnalysisCase, result: ExtractionOut, info: dict) -> None:
+    source = f"KI ({info.get('model')}, Prompt {info.get('prompt_version')})"
     m = result.meta
     pairs = {
         "company": m.company, "statement_type": m.statement_type, "standard": m.standard,
@@ -218,72 +355,56 @@ def apply_result(case: AnalysisCase, doc: PdfDocument, result: ExtractionOut, in
     for key, mv in pairs.items():
         value = mv.value
         if key == "unit" and value:
-            value = normalize_unit(value)[0] or value
+            value = normalize_unit_text(value)[0] or value
         elif key == "currency" and value:
-            value = normalize_unit(value)[1] or value
+            value = normalize_unit_text(value)[1] or value
         _merge_meta(case, key, value, mv.confident, source)
     _merge_meta(case, "fiscal_year", str(m.fiscal_year) if m.fiscal_year else None, m.fiscal_year is not None, source)
     comps = ", ".join(str(y) for y in sorted(set(m.comparison_years), reverse=True)) or None
     _merge_meta(case, "comparison_years", comps, bool(comps), source)
 
-    case_unit = case.meta["unit"].value
-    case_cur = case.meta["currency"].value
 
-    values: list[ExtractedValue] = []
-    seen: set[str] = set()
-    for item in result.items:
-        key = f"{item.field_id}|{item.fiscal_year}"
-        if key in seen:
-            case.messages.append(("warning", f"Doppelte Angabe für {item.field_id} {item.fiscal_year} verworfen."))
-            continue
-        seen.add(key)
-        unit, cur = normalize_unit(item.unit_as_printed)
-        value = parse_number(item.value_as_printed, convention)
-        check = evidence_check(doc, item, sent_pages)
-        status = STATUS_AUTO
-        notes = [item.note] if item.note else []
-        if value is None:
-            status = STATUS_UNCLEAR
-            notes.append(f"Betrag '{item.value_as_printed}' nicht eindeutig lesbar.")
-        if check == CHECK_NOT_FOUND:
-            status = STATUS_UNCLEAR
-            notes.append("Betrag nicht auf der angegebenen PDF-Seite gefunden.")
-        if (unit and case_unit and unit != case_unit) or (cur and case_cur and cur != case_cur):
-            status = STATUS_UNCLEAR
-            notes.append(f"Abweichende Einheit '{item.unit_as_printed}' – nicht mit anderen Werten vermischen.")
-        values.append(ExtractedValue(
-            field_id=item.field_id,
-            fiscal_year=item.fiscal_year,
-            label_original=item.label_original,
-            value_original=value,
-            value_as_printed=item.value_as_printed,
-            currency=cur or case_cur,
-            unit=unit or case_unit,
-            pdf_page=item.pdf_page,
-            printed_page=doc.printed_label(item.pdf_page),
-            evidence=item.evidence[:300],
-            source=source,
-            status=status,
-            evidence_check=check,
-            note=" ".join(notes).strip(),
-        ))
-
-    reasons = {nf.field_id: nf.reason for nf in result.not_found}
-    years = sorted({v.fiscal_year for v in values} | ({m.fiscal_year} if m.fiscal_year else set())
-                   | set(m.comparison_years))
-    for f in FIELD_CATALOG:
+def fill_missing(case: AnalysisCase, years: list[int], reasons: dict[str, str], source: str) -> None:
+    """Nicht gefundene Felder als „fehlt“ (nicht 0) führen."""
+    have = {(v.field_id, v.fiscal_year) for v in case.values}
+    for f in extraction_fields():
         for y in years:
-            if f"{f.field_id}|{y}" not in seen:
-                values.append(ExtractedValue(
-                    field_id=f.field_id, fiscal_year=y, source=source, status=STATUS_MISSING,
-                    currency=case_cur, unit=case_unit,
-                    note=reasons.get(f.field_id, "Für dieses Jahr nicht extrahiert."),
-                ))
-    order = {f.field_id: i for i, f in enumerate(FIELD_CATALOG)}
-    values.sort(key=lambda v: (order.get(v.field_id, 99), -(v.fiscal_year or 0)))
-    case.values = values
-    for w in result.warnings:
-        case.messages.append(("info", f"Hinweis der Extraktion: {w}"))
+            if (f.field_id, y) not in have:
+                case.values.append(ExtractedValue(
+                    field_id=f.field_id, fiscal_year=y, source=source, status=STATUS_MISSING, availability=AV_MISSING,
+                    currency=case.meta["currency"].value, unit=case.meta["unit"].value,
+                    note=reasons.get(f.field_id, "Für dieses Jahr nicht extrahiert.")))
+    order = {f.field_id: i for i, f in enumerate(extraction_fields())}
+    case.values.sort(key=lambda v: (order.get(v.field_id, 999), -(v.fiscal_year or 0)))
+
+
+def merge_values(case: AnalysisCase, new: list[ExtractedValue], primary: bool) -> list[str]:
+    """Neue Werte übernehmen.
+
+    primary=True (aktueller Bericht): vorhandene „fehlt“-Einträge werden ersetzt, vorhandene Werte bleiben.
+    primary=False (Vorjahresbericht): nur Jahre ergänzen, für die der aktuelle Bericht keinen Wert liefert;
+    abweichende Werte bei Überschneidung -> Hinweis „mögliches Restatement“, aktueller Wert bleibt.
+    """
+    msgs = []
+    for nv in new:
+        cur = case.get(nv.field_id, nv.fiscal_year)
+        if cur is None:
+            if not primary:
+                nv.note = (nv.note + " Aus dem Vorjahresbericht ergänzt.").strip()
+            case.values.append(nv)
+            continue
+        if cur.availability == AV_MISSING and cur.corrected_value is None:
+            case.values[case.values.index(cur)] = nv
+            if not primary:
+                nv.note = (nv.note + " Aus dem Vorjahresbericht ergänzt (im aktuellen Bericht nicht enthalten).").strip()
+            continue
+        if not primary and nv.value_original is not None and cur.value_original is not None \
+                and abs(nv.value_original - cur.value_original) > 0.5:
+            hint = (f"Mögliches Restatement: Vorjahresbericht ({nv.source_filename}, PDF-S. {nv.pdf_page}) zeigt "
+                    f"{nv.value_as_printed}; maßgeblich bleibt der Wert des aktuellen Berichts.")
+            cur.note = (cur.note + " " + hint).strip()
+            msgs.append(f"{cur.field_name} {cur.fiscal_year}: {hint}")
+    return msgs
 
 
 def _merge_meta(case: AnalysisCase, key: str, value: Optional[str], confident: bool, source: str) -> None:
@@ -304,3 +425,8 @@ def _merge_meta(case: AnalysisCase, key: str, value: Optional[str], confident: b
     mf.value = value
     mf.source = source + (" + Heuristik übereinstimmend" if agreed else "")
     mf.uncertain = not confident
+
+
+__all__ = ["ExtractionError", "ExtractionOut", "StageRun", "build_user_content", "call_model", "cache_key",
+           "select_note_pages", "result_to_values", "apply_meta", "fill_missing", "merge_values", "STAGE_MAIN",
+           "STAGE_NOTES", "fields_for_stage", "PROMPT_VERSION"]

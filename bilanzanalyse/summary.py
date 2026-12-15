@@ -1,55 +1,56 @@
-"""Regelbasierte, beschreibende Zusammenfassung (kein KI-Aufruf, keine Bewertung)."""
+"""Regelbasierte, beschreibende Zusammenfassung (kein KI-Aufruf, kein Bonitätsurteil, kein Kreditvotum)."""
 from __future__ import annotations
 
-from .models import FIELD_CATALOG, MODE_LABELS, MODE_TEST, STATUS_AUTO, STATUS_MANUAL, STATUS_MISSING, STATUS_UNCLEAR, AnalysisCase
-from .numbers import format_value
+from .calc.engine import AnalysisResult
+from .calc.ratios import METRIC_BY_ID
+from .fmt import amount, metric_change, metric_value, tendency
+from .models import MODE_LABELS, MODE_TEST, STATUS_AUTO, STATUS_DEMO, STATUS_MANUAL, STATUS_MISSING, \
+    STATUS_UNCLEAR, AnalysisCase
 
 
-def change_text(cur: float, prev: float) -> str:
-    diff = cur - prev
-    sign = "+" if diff > 0 else ""
-    pct = f" ({sign}{format_value(diff / abs(prev) * 100, 1)} %)" if prev else ""
-    return f"{sign}{format_value(diff)}{pct}"
-
-
-def summary_lines(case: AnalysisCase) -> list[str]:
-    m = case.meta
-    unit = case.unit_label()
-    lines: list[str] = []
-    lines.append(
-        f"Analysefall: {m['company'].value or 'Unternehmen nicht erkannt'} – "
-        f"{m['standard'].value or 'Standard unklar'}-{m['statement_type'].value or 'Abschlussart unklar'}, "
-        f"Geschäftsjahr {m['fiscal_year'].value or 'unklar'}. Datenquelle: {MODE_LABELS.get(case.mode, case.mode)}."
-    )
+def data_status_line(case: AnalysisCase) -> str:
     c = case.status_counts()
     total = len(case.values)
-    if total:
-        lines.append(
-            f"Von {total} vorgesehenen Rohwerten (Positionen × Jahre) sind {c[STATUS_AUTO]} automatisch übernommen "
-            f"und nicht manuell geprüft, {c[STATUS_MANUAL]} manuell geändert, {c[STATUS_UNCLEAR]} unklar und "
-            f"{c[STATUS_MISSING]} nicht verfügbar."
-        )
-    else:
-        lines.append("Es liegen noch keine extrahierten Rohwerte vor.")
-    years = case.years()
-    if len(years) >= 2:
-        cur_y, prev_y = years[-1], years[-2]
-        for f in FIELD_CATALOG:
-            a, b = case.get(f.field_id, cur_y), case.get(f.field_id, prev_y)
-            av = a.effective_value if a else None
-            bv = b.effective_value if b else None
-            if av is not None and bv is not None:
-                flag = " Hinweis: mindestens ein Wert ist als unklar markiert." if STATUS_UNCLEAR in (a.status, b.status) else ""
-                lines.append(
-                    f"{f.name}: {format_value(av)} {unit} ({cur_y}) gegenüber {format_value(bv)} {unit} ({prev_y}); "
-                    f"rechnerische Veränderung {change_text(av, bv)}.{flag}"
-                )
-            elif av is not None:
-                lines.append(f"{f.name}: {format_value(av)} {unit} ({cur_y}); Vorjahreswert nicht verfügbar.")
-    elif len(years) == 1:
-        lines.append(f"Es liegt nur das Jahr {years[0]} vor; ein Zeitvergleich ist nicht möglich.")
-    lines.append("Kennzahlen sind noch nicht definiert und werden daher nicht berechnet. "
-                 "Die Zusammenfassung enthält keine Ursachenanalyse und kein Krediturteil.")
+    if not total:
+        return "Es liegen noch keine Rohwerte vor."
+    return (f"{total} Rohwerte (Positionen × Jahre): {c.get(STATUS_DEMO, 0)} hinterlegt, {c[STATUS_AUTO]} automatisch "
+            f"übernommen und nicht manuell geprüft, {c[STATUS_MANUAL]} manuell geändert, {c[STATUS_UNCLEAR]} unklar, "
+            f"{c[STATUS_MISSING]} nicht verfügbar.")
+
+
+def summary_lines(case: AnalysisCase, res: AnalysisResult) -> list[str]:
+    m = case.meta
+    lines = [
+        f"Analysefall: {m['company'].value or 'Unternehmen nicht erkannt'} – {m['standard'].value or 'Standard unklar'}-"
+        f"{m['statement_type'].value or 'Abschlussart unklar'}, Geschäftsjahr {m['fiscal_year'].value or 'unklar'}. "
+        f"Datenquelle: {MODE_LABELS.get(case.mode, case.mode)}. Methodenprofil: {res.profile.name}.",
+        data_status_line(case),
+    ]
+    t, t1 = res.t, res.t1
+    if t is None:
+        return lines
+    s, sp = res.structures.get(t), res.splits.get(t)
+    unit = case.unit_label()
+    if s and s.complete:
+        lines.append(f"Strukturbilanz {t}: Summe {amount(s.sbs)} {unit}, bilanzanalytisches Eigenkapital "
+                     f"{amount(s.ek)} {unit}, Fremdkapital {amount(s.fk)} {unit}.")
+    if sp and sp.a is not None:
+        lines.append(f"Erfolgsspaltung {t} (Kursprofil): A {amount(sp.pots['A'])}, B {amount(sp.pots['B'])}, "
+                     f"C {amount(sp.pots['C'])}, D {amount(sp.pots['D'])} {unit}. {sp.state_label}.")
+    for mid in res.selected:
+        md = METRIC_BY_ID[mid]
+        cur, prev = res.metric(mid, t), res.metric(mid, t1) if t1 else None
+        txt = f"{md.code} {md.name}: {metric_value(cur)} ({t})"
+        if prev is not None:
+            txt += (f" gegenüber {metric_value(prev)} ({t1}); Veränderung {metric_change(cur, prev)}; "
+                    f"{tendency(cur, prev, md.hypothesis)}")
+        if cur and not cur.available:
+            txt += f". Grund: {cur.reason}"
+        lines.append(txt + ".")
+    if res.open_reclass_count():
+        lines.append(f"Vorläufig: {res.open_reclass_count()} Umbuchungsvorschlag/-vorschläge sind noch nicht entschieden.")
+    lines.append("Diese Zusammenfassung beschreibt rechnerische Ergebnisse. Sie enthält keine Ursachenanalyse, keinen "
+                 "Kreditscore und kein Kreditvotum; die fachliche Würdigung erfolgt durch den Menschen.")
     if case.mode == MODE_TEST:
         lines.insert(0, "ACHTUNG: Simulierter Testdatensatz – keine echten Unternehmenszahlen.")
     return lines

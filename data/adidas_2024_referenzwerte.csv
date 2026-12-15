@@ -1,0 +1,73 @@
+id;kennzahl;jahr;app_ohne_stille_reserven;mit_stillen_reserven_wie_excel;excel_originalwert;hinweis
+SB_av;av;2023;5614;5614;;Mio. EUR
+SB_uv;uv;2023;9809;9809;;Mio. EUR
+SB_summe_aktiva;summe_aktiva;2023;15423;15423;;Mio. EUR
+SB_ek;ek;2023;2143;2307;;Mio. EUR
+SB_langfr_fk;langfr_fk;2023;5052;4900;;Mio. EUR
+SB_kurzfr_fk;kurzfr_fk;2023;8229;8217;;Mio. EUR
+SB_fk;fk;2023;13281;13117;;Mio. EUR
+SB_summe_passiva;summe_passiva;2023;15424;15424;;Mio. EUR
+GuV_betriebsleistung;betriebsleistung;2023;21517;21517;;Mio. EUR
+GuV_betriebsaufwand;betriebsaufwand;2023;20938;20938;;Mio. EUR
+GuV_A;A;2023;579;579;;Mio. EUR
+GuV_B;B;2023;-203;-203;;Mio. EUR
+GuV_C;C;2023;-352;-352;;Mio. EUR
+GuV_D;D;2023;41;41;;Mio. EUR
+GuV_bereinigt_vor_steuern;bereinigt_vor_steuern;2023;376;376;;Mio. EUR
+F1;Eigenkapitalquote (bereinigt);2023;0.138948;0.149582;0.149582;
+F2;Liquiditätsgrad 2;2023;0.642119;0.643057;0.643057;
+F3;Schuldentilgungsfähigkeit;2023;0.097553;0.098922;0.098836;Excel 2023 rechnet mit Jahresergebnis -15 statt -14 (Rundung im ausgeblendeten Blatt GuV)
+F4;Kundenziel in % (Ø);2023;0.103491;0.103491;0.103491;
+F5;Anlagedeckung;2023;1.281617;1.283755;1.283755;
+F6;Anlagenintensität;2023;0.364002;0.364002;0.364002;
+F7;Vorratsintensität;2023;0.293393;0.293393;0.293393;
+F8;Anlagenabnutzungsgrad;2023;0.556538;0.556538;0.556538;
+F9;Kurzfristige FK-Quote;2023;0.533554;0.532776;0.532776;
+F10;Dynamischer Verschuldungsgrad (Jahre);2023;4.633725;4.569412;4.569412;
+E1;Umsatzveränderung (Faktor);2023;0.951846;0.951846;0.951846;
+E2;Zinsaufwandsquote;2023;0.007561;0.007561;0.007561;
+E3;Gesamtkapitalrentabilität;2023;0.009596;0.009596;0.009596;
+E4;Vereinfachte Umsatzrentabilität;2023;0.003034;0.003034;0.003034;
+E5;Bereinigte Umsatzrentabilität;2023;0.027022;0.027022;0.027022;
+E6;Materialaufwandsquote;2023;0.522192;0.522192;0.522192;
+E7;Personalaufwandsquote;2023;0.13833;0.13833;0.13833;
+E8;EK-Rentabilität bereinigt vor Steuern;2023;0.175455;0.162982;0.162982;
+ROI;ROI;2023;0.037541;0.037541;0.037541;
+Kapitalumschlag;Kapitalumschlaghäufigkeit;2023;1.389289;1.389289;1.389289;
+EKR_Betriebserfolg;EK-Rentabilität (ROI-Baum);2023;0.270182;0.250975;0.250975;
+SB_av;av;2024;6203;6203;;Mio. EUR
+SB_uv;uv;2024;11905;11905;;Mio. EUR
+SB_summe_aktiva;summe_aktiva;2024;18108;18108;;Mio. EUR
+SB_ek;ek;2024;2895;3039;;Mio. EUR
+SB_langfr_fk;langfr_fk;2024;5194;5047;;Mio. EUR
+SB_kurzfr_fk;kurzfr_fk;2024;10018;10021;;Mio. EUR
+SB_fk;fk;2024;15212;15068;;Mio. EUR
+SB_summe_passiva;summe_passiva;2024;18107;18107;;Mio. EUR
+GuV_betriebsleistung;betriebsleistung;2024;23784;23784;;Mio. EUR
+GuV_betriebsaufwand;betriebsaufwand;2024;22660;22660;;Mio. EUR
+GuV_A;A;2024;1124;1124;;Mio. EUR
+GuV_B;B;2024;-216;-216;;Mio. EUR
+GuV_C;C;2024;-52;-52;;Mio. EUR
+GuV_D;D;2024;265;265;;Mio. EUR
+GuV_bereinigt_vor_steuern;bereinigt_vor_steuern;2024;908;908;;Mio. EUR
+F1;Eigenkapitalquote (bereinigt);2024;0.159874;0.167826;0.167826;
+F2;Liquiditätsgrad 2;2024;0.690357;0.690151;0.690151;
+F3;Schuldentilgungsfähigkeit;2024;0.157717;0.159518;0.159518;
+F4;Kundenziel in % (Ø);2024;0.091184;0.091184;0.091184;
+F5;Anlagedeckung;2024;1.304046;1.303563;1.303563;
+F6;Anlagenintensität;2024;0.342556;0.342556;0.342556;
+F7;Vorratsintensität;2024;0.275514;0.275514;0.275514;
+F8;Anlagenabnutzungsgrad;2024;0.588224;0.588224;0.588224;
+F9;Kurzfristige FK-Quote;2024;0.553236;0.553402;0.553402;
+F10;Dynamischer Verschuldungsgrad (Jahre);2024;4.383849;4.334364;4.334364;
+E1;Umsatzveränderung (Faktor);2024;1.105288;1.105288;1.105288;
+E2;Zinsaufwandsquote;2024;0.009332;0.009332;0.009332;
+E3;Gesamtkapitalrentabilität;2024;0.058151;0.058151;0.058151;
+E4;Vereinfachte Umsatzrentabilität;2024;0.047334;0.047334;0.047334;
+E5;Bereinigte Umsatzrentabilität;2024;0.04746;0.04746;0.04746;
+E6;Materialaufwandsquote;2024;0.490225;0.490225;0.490225;
+E7;Personalaufwandsquote;2024;0.134442;0.134442;0.134442;
+E8;EK-Rentabilität bereinigt vor Steuern;2024;0.313644;0.298782;0.298782;
+ROI;ROI;2024;0.062072;0.062072;0.062072;
+Kapitalumschlag;Kapitalumschlaghäufigkeit;2024;1.307875;1.307875;1.307875;
+EKR_Betriebserfolg;EK-Rentabilität (ROI-Baum);2024;0.388256;0.369859;0.369859;

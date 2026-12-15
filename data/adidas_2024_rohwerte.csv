@@ -1,0 +1,61 @@
+feld_id;bezeichnung_excel;2022;2023;2024;einheit;quelle
+fluessige_mittel;Flüssige Mittel;798;1431;2455;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+kurzfr_finanzanlagen;Kurzfristige Finanzanlagen;0;34;0;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+ford_lul;Forderungen aus Lieferungen und Leistungen;2529;1906;2413;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sonst_kurzfr_fin_vw;Sonstige kurzfristige finanzielle Vermögenswerte;1014;614;950;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+vorraete;Vorräte;5973;4525;4989;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+ertragsteuerforderungen;Forderungen aus Ertragsteuern;102;156;101;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sonst_kurzfr_vw;Sonstige kurzfristige Vermögenswerte;1316;1143;997;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+kurzfr_aktiva;Kurzfristige Aktiva (lt. GB);11732;9809;11904;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sachanlagen;Sachanlagen;2279;2157;2133;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+nutzungsrechte;Nutzungsrechte (IFRS 16);2665;2247;2779;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+goodwill;Geschäfts- oder Firmenwerte;1260;1238;1275;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sonst_immat_vw;Sonstige immaterielle Vermögenswerte;429;442;426;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+langfr_finanzanlagen;Langfristige Finanzanlagen;301;301;340;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sonst_langfr_fin_vw;Sonstige langfristige finanzielle Vermögenswerte;336;418;234;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+aktive_lat_steuern;Latente Steueransprüche;1216;1358;1272;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+sonst_langfr_vw;Sonstige langfristige Vermögenswerte;76;49;291;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+langfr_aktiva;Langfristige Aktiva (lt. GB);8563;8211;8751;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+bilanzsumme;Bilanzsumme Aktiva (lt. GB);20296;18020;20655;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+kurzfr_passiva;Kurzfristige Passiva (lt. GB);9257;8043;9593;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+verb_lul;Verbindlichkeiten aus Lieferungen und Leistungen;2908;2276;3096;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+langfr_passiva;Langfristige Passiva (lt. GB);5688;5052;5194;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+eigenkapital;Gesamtes Eigenkapital (lt. GB);5351;4925;5867;Mio. EUR;"GB 2024 Konzernbilanz S. 408 f.; 2022 = GB 2023 Vorjahresspalte"
+dividendensumme;Dividendensumme für das Geschäftsjahr (Vorschlag);;125;357;Mio. EUR;GB 2024, S. 52 f. (Dividendensumme 357 Mio. €; Vorjahr 125 Mio. €); 2022 nicht erhoben
+dividende_je_aktie;Dividende je Aktie für das Geschäftsjahr (€);0.7;0.7;2;EUR je Aktie;"GB 2024, S. 52 f., 126, 539 (Zehnjahresübersicht); 2024 = Vorschlag an HV 2025"
+aktienanzahl_mio;Anzahl ausstehender Aktien (Mio. Stück);178.537;178.549084;178.549084;Mio. Stück;GB 2024, S. 5 und 539 (Zehnjahresübersicht)
+ergebnis_minderheiten;Auf nicht beherrschende Anteile entfallender Gewinn;0;61;68;Mio. EUR;"GB 2024, Konzern-GuV; 2022 nicht erhoben (Basisjahr)"
+eurobond_lang_buchwert;Eurobond langfristig – Buchwert;;2386;1889;Mio. EUR;GB 2024, Anhang Ziff. 28 (Buchwerte/Zeitwerte)
+eurobond_lang_zeitwert;Eurobond langfristig – beizulegender Zeitwert;;2234;1742;Mio. EUR;GB 2024, Anhang Ziff. 28
+eurobond_kurz_buchwert;Eurobond kurzfristig – Buchwert;;500;499;Mio. EUR;GB 2024, Anhang Ziff. 28
+eurobond_kurz_zeitwert;Eurobond kurzfristig – beizulegender Zeitwert;;488;502;Mio. EUR;GB 2024, Anhang Ziff. 28
+sachanlagen_ak_hk;Sachanlagen: historische AK/HK (31.12.);4907;4864;5180;Mio. EUR;"GB 2024, Anhang Ziff. 09 (Anlagenspiegel; 2022 = Stand 1.1.2023)"
+sachanlagen_kum_afa;Sachanlagen: kumulierte Abschreibungen (31.12.);2628;2707;3047;Mio. EUR;GB 2024, Anhang Ziff. 09
+sachanlagen_zugaenge;Sachanlagen: Zugänge;;363;419;Mio. EUR;GB 2024, Anhang Ziff. 09
+sachanlagen_abgaenge_rbw;Sachanlagen: Abgänge zu Restbuchwerten (AK − kum. AfA);;25;48;Mio. EUR;GB 2024, Anhang Ziff. 09: 207−182 bzw. 186−138
+sachanlagen_afa_jahr;Sachanlagen: planmäßige Abschreibungen des Jahres;;394;422;Mio. EUR;GB 2024, Anhang Ziff. 09
+operativer_cashflow;Mittelzufluss aus betrieblicher Tätigkeit (operativer Cashflow);;2550;2910;Mio. EUR;GB 2024, Konzernkapitalflussrechnung
+umsatz;Umsatzerlöse;;21427;23683;Mio. EUR;GB 2024 Konzern-GuV
+lizenz_provision;Lizenz- und Provisionserträge;;83;81;Mio. EUR;GB 2024 Konzern-GuV
+sonst_betr_ertraege;Sonstige betriebliche Erträge;;71;174;Mio. EUR;GB 2024 Konzern-GuV / Ziff. 29
+ertrag_aufloesung_rst;davon Auflösung abgegrenzter Schulden und Rückstellungen;;7;124;Mio. EUR;GB 2024 Ziff. 29
+ertrag_uebergangsdienstleistung;davon Erträge aus Übergangsdienstleistungsvereinbarungen;;50;0;Mio. EUR;GB 2024 Ziff. 29
+ertrag_anlagenabgang;davon Erträge aus Abgang von Anlagevermögen;;7;30;Mio. EUR;GB 2024 Ziff. 29
+uebrige_betr_aufwendungen;davon übrige betriebliche Aufwendungen;;137;44;Mio. EUR;GB 2024 Konzern-GuV
+wertminderung_ford_netto;Wertminderung (netto) auf Forderungen;;19;-15;Mio. EUR;GB 2024 Konzern-GuV
+betriebsergebnis;Betriebsergebnis;;268;1337;Mio. EUR;GB 2024 Konzern-GuV
+finanzertraege;Finanzerträge;;79;101;Mio. EUR;GB 2024 Ziff. 32
+finanzaufwendungen;Finanzaufwendungen;;282;317;Mio. EUR;GB 2024 Ziff. 32
+zinsaufwand;davon Zinsaufwendungen (inkl. Leasing);;162;221;Mio. EUR;GB 2024 Ziff. 25 (EBITDA-Überleitung)
+ergebnis_vor_steuern;Gewinn vor Steuern;;65;1121;Mio. EUR;GB 2024 Konzern-GuV
+ertragsteuern;Ertragsteuern;;124;297;Mio. EUR;GB 2024 Konzern-GuV
+ergebnis_aufgegeben;Gewinn aus aufgegebenen Geschäftsbereichen, nach Steuern;;44;8;Mio. EUR;GB 2024 Konzern-GuV / Ziff. 03
+jahresergebnis;Gewinn/Verlust;;-14;832;Mio. EUR;GB 2024 Konzern-GuV
+materialaufwand;Materialaufwand;;11189;11610;Mio. EUR;GB 2024 Ziff. 31
+personalaufwand;Personalaufwand;;2964;3184;Mio. EUR;GB 2024 Ziff. 31
+abschreibungen_netto;Abschreibungen und Wertminderungen, netto (abzgl. Wertaufholungen);;1170;1180;Mio. EUR;GB 2024 Ziff. 25: 1.212−42 bzw. 1.208−28
+wertminderungen_av;davon in Abschreibungen: Wertminderungsaufwendungen (außerplanmäßig);;108;38;Mio. EUR;GB 2024 Ziff. 31
+wertaufholungen_av;davon in Abschreibungen: Wertaufholungen;;34;28;Mio. EUR;GB 2024 Ziff. 31
+planmaessige_afa;Planmäßige Abschreibungen (Kostenarten);;1095;1170;Mio. EUR;GB 2024 Ziff. 31 (S. 494)
+wertminderung_vorraete;Wertminderung auf Vorräte: Aufwand (+) / Ertrag aus Reduzierung (−);;145;-98;Mio. EUR;GB 2024 Ziff. 07 (S. 441)
+umsatz_vorjahr;Umsatzerlöse Vorjahr (für Umsatzveränderung);;22511;21427;Mio. EUR;GB 2024 GB 2024, Zehnjahresübersicht (S. 538)

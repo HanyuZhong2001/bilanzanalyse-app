@@ -40,6 +40,12 @@ table.ba-table th:first-child, table.ba-table td:first-child { text-align:left; 
 table.ba-table td { text-align:right; padding:.32rem .5rem; border-bottom:1px solid #e6eaf2; font-variant-numeric: tabular-nums; }
 table.ba-table tr.ba-sum td { font-weight:600; }
 .ba-dot { display:inline-block; width:.55rem; height:.55rem; border-radius:50%; margin-left:.35rem; vertical-align:middle; }
+.ba-demobanner { background:#e6f4f5; border:1px solid #0f7c8c; color:#0b5560; border-radius:10px; padding:.5rem .8rem;
+  font-weight:600; margin-bottom:.6rem; }
+.ba-note { color: var(--ba-muted); font-size:.74rem; font-weight:400; }
+table.ba-table tr.ba-rest td { background:#fff4e5; }
+table.ba-table tr.ba-korr td:first-child { padding-left:1.1rem; }
+table.ba-table tr.ba-hint td { color: var(--ba-muted); font-size:.8rem; }
 .ba-testbanner { background:#fff4e5; border:1px solid #f0b45a; color:#7a4a00; border-radius:10px; padding:.5rem .8rem;
   font-weight:600; margin-bottom:.6rem; }
 </style>
@@ -73,9 +79,9 @@ def test_banner(case: AnalysisCase | None) -> None:
 def sidebar_header(case: AnalysisCase | None) -> None:
     with st.sidebar:
         st.markdown('<div class="ba-brand">Bilanzanalyse</div>'
-                    '<div class="ba-sub">Iteration 1 · technische Grundlage</div>', unsafe_allow_html=True)
+                    '<div class="ba-sub">Analysevorschlag zur fachlichen Prüfung</div>', unsafe_allow_html=True)
         if case is None:
-            st.markdown('<div class="ba-casebox">Kein Analysefall geöffnet.<br>Start unter „Bericht und Einstellungen“.</div>',
+            st.markdown('<div class="ba-casebox">Kein Analysefall geöffnet.<br>Start unter „Start und Bericht“.</div>',
                         unsafe_allow_html=True)
         else:
             m = case.meta
@@ -85,5 +91,5 @@ def sidebar_header(case: AnalysisCase | None) -> None:
                 f'{escape(m["standard"].value or "?")} · {escape(m["statement_type"].value or "?")}<br>'
                 f'Geschäftsjahr: <b>{escape(m["fiscal_year"].value or "?")}</b><br>'
                 f'Einheit: {escape(case.unit_label())}<br>'
-                f'<span style="opacity:.8">{escape(case.filename)}</span>'
+                f'<span style="opacity:.8">{escape("Demofall – hinterlegte Beispieldaten" if case.is_demo else case.filename)}</span>'
                 '</div>', unsafe_allow_html=True)

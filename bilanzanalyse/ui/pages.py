@@ -1,6 +1,10 @@
-"""Die sechs Seiten der Anwendung."""
+"""Seiten der Anwendung (Oberfläche auf Deutsch).
+
+Alle Ergebnisse stammen aus `state.get_result(case)` – demselben Objekt, das auch der PDF-Bericht nutzt.
+"""
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 from typing import Optional
 
@@ -9,140 +13,110 @@ import pandas as pd
 import streamlit as st
 
 from .. import config
-from .. import metrics as mx
+from ..calc.inputs import Inputs
+from ..calc.ratios import METRIC_BY_ID, METRICS, PLANNED, UNIT_QUOTE
+from ..calc.split import check_overlap_conflict, propose_standard_reclasses
+from ..case_io import ImportProblem, export_case, import_case
+from ..fields import FIELD_BY_ID, SCOPE_CORE
+from ..fmt import amount, metric_change, metric_value, node_value, tendency
+from ..industry import DATA_VERSION, compare, distance_text, industry_hint, load_datasets
+from ..methods import POT_LABELS, POT_NOTE
 from ..models import (
-    FIELD_BY_ID,
-    FIELD_CATALOG,
+    AVAILABILITY_LABELS,
     META_KEYS,
-    MODE_AI,
+    MODE_DEMO,
     MODE_FRAME_ONLY,
     MODE_LABELS,
-    MODE_TEST,
-    STATUS_COLORS,
-    STATUS_LABELS,
-    STATUS_MANUAL,
+    QUAL_SECTIONS,
+    RC_ACCEPTED,
+    RC_PROPOSED,
+    RC_REJECTED,
+    RC_STATUSES,
     STATUS_MISSING,
     STATUS_SHORT,
     STATUS_UNCLEAR,
     AnalysisCase,
+    HiddenReserve,
+    Reclassification,
 )
 from ..numbers import format_value
 from ..pdf_export import build_pdf
 from ..pdf_reader import PdfProblem, file_hash
-from ..pipeline import can_extract, new_case_from_pdf, run_ai_extraction
-from ..state import apply_correction, clear_case, get_case, get_doc, set_case
-from ..summary import change_text, summary_lines
+from ..pipeline import add_previous_report, can_extract, new_case_from_pdf, run_ai_extraction
+from ..state import (
+    apply_correction,
+    bump_editor,
+    clear_case,
+    extraction_cache,
+    get_case,
+    get_doc,
+    get_prev_doc,
+    get_result,
+    set_availability,
+    set_case,
+    set_prev_doc,
+)
+from ..summary import data_status_line, summary_lines
 from ..testdata import build_test_case
-from .style import chip, dot, status_legend, test_banner
+from .common import apply_delta, controls_table, lines_table, mode_banner, show_messages
+from .style import chip, status_legend
 
 PAGES: dict[str, st.Page] = {}
 
 
 def build_pages() -> dict[str, st.Page]:
     PAGES.update({
-        "report": st.Page(page_report, title="Bericht und Einstellungen", icon=":material/upload_file:", url_path="bericht", default=True),
+        "report": st.Page(page_report, title="Start und Bericht", icon=":material/upload_file:", url_path="bericht",
+                          default=True),
         "data": st.Page(page_data, title="Daten und Korrekturen", icon=":material/table_edit:", url_path="daten"),
-        "prep": st.Page(page_prep, title="Datenaufbereitung", icon=":material/tune:", url_path="aufbereitung"),
+        "structure": st.Page(page_structure, title="Strukturbilanz", icon=":material/account_balance:",
+                             url_path="strukturbilanz"),
+        "split": st.Page(page_split, title="Erfolgsspaltung A/B/C/D", icon=":material/call_split:",
+                         url_path="erfolgsspaltung"),
         "overview": st.Page(page_overview, title="Analyseübersicht", icon=":material/dashboard:", url_path="uebersicht"),
-        "metrics": st.Page(page_metrics, title="Kennzahlen und Vergleiche", icon=":material/bar_chart:", url_path="kennzahlen"),
+        "metrics": st.Page(page_metrics, title="Kennzahlen und Zeitvergleich", icon=":material/bar_chart:",
+                           url_path="kennzahlen"),
+        "roi": st.Page(page_roi, title="ROI-Baum", icon=":material/account_tree:", url_path="roi"),
+        "industry": st.Page(page_industry, title="Branchenvergleich", icon=":material/compare_arrows:",
+                            url_path="branche"),
+        "qual": st.Page(page_qual, title="Würdigung und offene Fragen", icon=":material/rate_review:",
+                        url_path="wuerdigung"),
         "export": st.Page(page_export, title="Bericht und Export", icon=":material/picture_as_pdf:", url_path="export"),
     })
     return PAGES
 
 
-# --------------------------------------------------------------------------
-# Hilfsfunktionen
-# --------------------------------------------------------------------------
 def _require_case() -> Optional[AnalysisCase]:
     case = get_case()
     if case is None:
         with st.container(key="card_nocase"):
-            st.info("Noch kein Analysefall vorhanden. Bitte zuerst einen Geschäftsbericht hochladen und die Analyse starten.")
-            st.page_link(PAGES["report"], label="Zu „Bericht und Einstellungen“", icon=":material/arrow_forward:")
+            st.info("Kein Analysefall geöffnet. Bitte einen Geschäftsbericht hochladen oder den Demofall laden.")
+            st.page_link(PAGES["report"], label="Zu „Start und Bericht“", icon=":material/arrow_forward:")
         return None
-    test_banner(case)
+    mode_banner(case)
     return case
 
 
-def _show_messages(case: AnalysisCase, limit: int = 8) -> None:
-    for level, text in case.messages[-limit:]:
-        getattr(st, {"error": "error", "warning": "warning", "success": "success"}.get(level, "info"))(text)
+def _require_values(case: AnalysisCase) -> bool:
+    if not case.values:
+        st.info("Für diesen Analysefall liegen noch keine Rohwerte vor. Ergebnisse sind daher nicht berechenbar.")
+        st.page_link(PAGES["report"], label="Zu „Start und Bericht“", icon=":material/arrow_back:")
+        return False
+    return True
 
 
-def _raw_long_df(case: AnalysisCase, field_ids: list[str]) -> pd.DataFrame:
-    rows = []
-    for fid in field_ids:
-        for y in case.years():
-            v = case.get(fid, y)
-            if v is not None and v.effective_value is not None:
-                rows.append({"Position": FIELD_BY_ID[fid].name, "Jahr": str(y), "Wert": v.effective_value,
-                             "Status": STATUS_SHORT[v.status]})
-    return pd.DataFrame(rows)
+def _year_label(res) -> str:
+    return f"{res.t1} / {res.t}" if res.t1 else str(res.t)
 
 
-def raw_chart(case: AnalysisCase, field_ids: list[str], height: int = 220, key: str = "") -> None:
-    """Balkendiagramm nur mit verfügbaren Werten. Keine Bewertungsfarben."""
-    df = _raw_long_df(case, field_ids)
-    if df.empty:
-        st.markdown('<div class="ba-placeholder">Keine Werte verfügbar – Diagramm entfällt.</div>', unsafe_allow_html=True)
-        return
-    unit = case.unit_label()
-    chart = (
-        alt.Chart(df)
-        .mark_bar(color="#2f6fdf", cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-        .encode(
-            x=alt.X("Jahr:N", title=None, axis=alt.Axis(labelAngle=0)),
-            y=alt.Y("Wert:Q", title=unit),
-            xOffset=alt.XOffset("Position:N") if len(field_ids) > 1 else alt.Undefined,
-            color=alt.Color("Position:N", legend=alt.Legend(orient="bottom", title=None),
-                            scale=alt.Scale(range=["#2f6fdf", "#9db7f0", "#1f3fbf"])) if len(field_ids) > 1 else alt.Undefined,
-            tooltip=["Position", "Jahr", alt.Tooltip("Wert:Q", format=",.1f"), "Status"],
-        )
-        .properties(height=height)
-    )
-    st.altair_chart(chart, width="stretch", key=f"chart_{key}" if key else None)
-    if df["Jahr"].nunique() == 1:
-        st.caption("Nur ein Jahr verfügbar – kein Vorjahresvergleich.")
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
 
 
-def raw_table_html(case: AnalysisCase, field_ids: Optional[list[str]] = None) -> str:
-    years = case.years()
-    fids = field_ids or [f.field_id for f in FIELD_CATALOG]
-    head = "".join(f"<th>{y}</th>" for y in years)
-    body = []
-    for fid in fids:
-        cells = []
-        for y in years:
-            v = case.get(fid, y)
-            if v is None:
-                cells.append("<td>–</td>")
-            else:
-                txt = format_value(v.effective_value) if v.effective_value is not None else "n. v."
-                cells.append(f"<td>{escape(txt)}{dot(v.status)}</td>")
-        body.append(f"<tr><td>{escape(FIELD_BY_ID[fid].name)}</td>{''.join(cells)}</tr>")
-    return (f'<table class="ba-table"><thead><tr><th>in {escape(case.unit_label())}</th>{head}</tr></thead>'
-            f'<tbody>{"".join(body)}</tbody></table>')
-
-
-def _apply_delta(records: list[dict], delta: dict, columns: list[str]) -> list[dict]:
-    """Änderungen eines st.data_editor (edited/added/deleted rows) auf eine Liste anwenden."""
-    out = [dict(r) for r in records]
-    for idx, changes in delta.get("edited_rows", {}).items():
-        i = int(idx)
-        if 0 <= i < len(out):
-            out[i].update(changes)
-    for i in sorted((int(x) for x in delta.get("deleted_rows", [])), reverse=True):
-        if 0 <= i < len(out):
-            out.pop(i)
-    for row in delta.get("added_rows", []):
-        out.append({c: row.get(c, "") for c in columns})
-    return out
-
-
-# --------------------------------------------------------------------------
-# 1. Bericht und Einstellungen
-# --------------------------------------------------------------------------
-def _start_analysis(data: bytes, filename: str) -> None:
+# ==========================================================================
+# 1. Start und Bericht
+# ==========================================================================
+def _start_analysis(data: bytes, filename: str, prev: Optional[tuple[bytes, str]]) -> None:
     try:
         with st.spinner("PDF wird vollständig gelesen und der Berichtsrahmen erkannt …"):
             case, doc = new_case_from_pdf(data, filename)
@@ -150,143 +124,164 @@ def _start_analysis(data: bytes, filename: str) -> None:
         st.session_state["upload_error"] = str(exc)
         return
     st.session_state.pop("upload_error", None)
-    set_case(case, doc)  # alter Analysefall wird vollständig ersetzt
+    set_case(case, doc)  # alter Fall (auch Demofall) wird vollständig ersetzt – keine Übernahme von Werten
+    prev_doc = None
+    if prev is not None:
+        try:
+            prev_doc, msg = add_previous_report(case, *prev)
+            case.messages.append(("info" if prev_doc else "warning", msg))
+            set_prev_doc(prev_doc)
+        except PdfProblem as exc:
+            case.messages.append(("warning", f"Vorjahresbericht nicht lesbar: {exc}"))
     ok, msg = can_extract(case)
     if not ok:
         case.messages.append(("warning", msg))
         return
     if not config.api_key():
         case.messages.append(("warning", "Berichtsrahmen erkannt, aber keine Werte extrahiert: Für die KI-Extraktion "
-                                         "fehlt ANTHROPIC_API_KEY (siehe Hinweis oben)."))
+                                         "fehlt ANTHROPIC_API_KEY. Es werden keine Beispieldaten eingesetzt."))
         return
-    with st.spinner(f"KI-Extraktion läuft ({len(case.selected_pages)} Seiten an {config.model_id()}) …"):
-        run_ai_extraction(case, doc)
+    with st.spinner(f"KI-Extraktion läuft (Haupttabellen, dann Anhang; Modell {config.model_id()}) …"):
+        run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=prev_doc)
 
 
 def page_report() -> None:
     case = get_case()
-    st.title("Bericht und Einstellungen")
-    test_banner(case)
+    st.title("Start und Bericht")
+    mode_banner(case)
+
+    with st.container(key="card_intro"):
+        st.markdown("#### Zweck")
+        st.write("Die Anwendung erstellt aus einem IFRS-Konzernabschluss einen **Analysevorschlag zur fachlichen "
+                 "Prüfung** aus Kreditgebersicht: Strukturbilanz, Erfolgsspaltung, Kennzahlen F1–F5 und E1–E5, ROI-Baum, "
+                 "Zeit- und Branchenvergleich. Sie vergibt **keinen Kreditscore und kein Kreditvotum**.")
+        c1, c2, c3 = st.columns(3)
+        if c1.button("Eigenen Geschäftsbericht analysieren", type="primary", key="btn_own",
+                     help="Schließt den aktuellen Fall (auch den Demofall). Es werden keine adidas-Werte übernommen."):
+            clear_case()
+            st.session_state["show_upload"] = True
+            st.rerun()
+        if c2.button("Demofall adidas 2024 laden", key="btn_demo",
+                     help="Hinterlegte Beispieldaten, ohne API-Aufruf, über denselben Rechenkern."):
+            from ..demo.builder import build_demo_case
+
+            set_case(build_demo_case(), None)
+            st.session_state["show_upload"] = False
+            st.rerun()
+        with c3.popover("Weitere Optionen"):
+            if st.button("Technischen Testdatensatz laden (simuliert)", key="btn_test"):
+                set_case(build_test_case(), None)
+                st.rerun()
+            up = st.file_uploader("Analysefall aus JSON importieren", type=["json"], key="json_import")
+            if up is not None and st.button("Import starten", key="btn_import"):
+                try:
+                    set_case(import_case(up.getvalue()), None)
+                    st.rerun()
+                except ImportProblem as exc:
+                    st.error(str(exc))
 
     api = config.api_status()
-    with st.container(key="card_api"):
-        st.markdown("#### KI-Zugang")
-        if api["api_key_set"]:
-            st.success(f"KI-Extraktion ist konfiguriert. Modell: `{api['model']}` · Effort: `{api['effort']}`")
-        else:
-            st.warning(
-                "KI-Extraktion nicht konfiguriert: **ANTHROPIC_API_KEY** fehlt. Die App funktioniert trotzdem: "
-                "PDF lesen, Berichtsrahmen erkennen, Testdatensatz, Korrekturen und PDF-Export. "
-                "Eintragen lokal in `.streamlit/secrets.toml` (Vorlage: `.streamlit/secrets.toml.example`) "
-                "bzw. in der Streamlit Community Cloud unter *App settings → Secrets*."
-            )
-        st.caption("Datenschutz: Beim Start der KI-Extraktion wird der Text der automatisch ausgewählten Abschlussseiten "
-                   "(nicht das ganze PDF) an den konfigurierten Anbieter Anthropic (Claude API) übertragen.")
-
-    with st.container(key="card_upload"):
-        st.markdown("#### A. Geschäftsbericht hochladen und Analyse starten")
-        uploaded = st.file_uploader("Geschäftsbericht als PDF (textbasiert)", type=["pdf"], key="pdf_upload")
-        new_doc = False
-        if uploaded is not None:
-            data = uploaded.getvalue()
-            new_doc = case is None or case.doc_hash != file_hash(data)
+    if case is None or case.mode != MODE_DEMO or st.session_state.get("show_upload"):
+        with st.container(key="card_upload"):
+            st.markdown("#### Geschäftsbericht hochladen")
+            if api["api_key_set"]:
+                st.success(f"KI-Extraktion konfiguriert. Modell `{api['model']}` · Effort `{api['effort']}`.")
+            else:
+                st.warning("KI-Extraktion nicht konfiguriert (**ANTHROPIC_API_KEY** fehlt). PDF lesen, Rahmen erkennen, "
+                           "manuelle Eingabe, Demofall und Export funktionieren trotzdem. Schlüssel nur in "
+                           "`.streamlit/secrets.toml` bzw. den Secrets der Streamlit Community Cloud hinterlegen.")
+            st.caption("Datenschutz: Bei der KI-Extraktion wird nur der Text automatisch ausgewählter Abschluss- und "
+                       "Anhangseiten an Anthropic (Claude API) übertragen, nicht das ganze PDF.")
+            uploaded = st.file_uploader("Geschäftsbericht (PDF, textbasiert)", type=["pdf"], key="pdf_upload")
+            prev = st.file_uploader("Optional: Vorjahresbericht (PDF) – für Bestände 31.12. t−2 (z. B. F4-Durchschnitt "
+                                    "des Vorjahres)", type=["pdf"], key="pdf_prev")
+            new_doc = uploaded is not None and (case is None or case.doc_hash != file_hash(uploaded.getvalue()))
             if case is not None and new_doc:
-                st.info("Ein anderes Dokument ist ausgewählt. „Analyse starten“ legt einen **neuen** Analysefall an; "
-                        "Werte und Korrekturen des bisherigen Falls werden nicht übernommen.")
-        label = "Analyse starten" if (uploaded is None or new_doc) else "Analyse für dieses Dokument neu starten"
-        start = st.button(label, type="primary", disabled=uploaded is None, key="btn_start",
-                          help="Liest das PDF, erkennt den Berichtsrahmen und startet – falls konfiguriert – genau "
-                               "einen KI-Extraktionsaufruf. Ein Neustart verwirft vorhandene Korrekturen.")
-        if start and uploaded is not None:
-            _start_analysis(uploaded.getvalue(), uploaded.name)
-            st.rerun()  # Seitenleiste und Hinweise mit dem neuen Fall neu aufbauen (kein erneuter API-Aufruf)
-        if st.session_state.get("upload_error"):
-            st.error(st.session_state["upload_error"])
-
-        with st.expander("Technischer Testdatensatz (simuliert, ohne PDF)"):
-            st.write("Lädt frei gewählte Werte eines fiktiven Unternehmens, um Oberfläche, Korrekturen und Export ohne "
-                     "API-Zugang zu testen. Der Datensatz ist überall als TESTDATENSATZ gekennzeichnet.")
-            if st.button("Testdatensatz laden", key="btn_test"):
-                set_case(build_test_case(), None)
-                st.session_state.pop("upload_error", None)
+                st.info("„Analyse starten“ legt einen **neuen** Analysefall an; Werte und Entscheidungen des bisherigen "
+                        "Falls werden nicht übernommen.")
+            if st.button("Analyse starten", type="primary", disabled=uploaded is None, key="btn_start"):
+                _start_analysis(uploaded.getvalue(), uploaded.name,
+                                (prev.getvalue(), prev.name) if prev is not None else None)
+                st.session_state["show_upload"] = False
                 st.rerun()
+            if st.session_state.get("upload_error"):
+                st.error(st.session_state["upload_error"])
 
     if case is None:
         return
-
     with st.container(key="card_status"):
         st.markdown("#### Bearbeitungsstatus")
         c1, c2, c3 = st.columns([2, 1, 1])
+        docs = ", ".join(f"{d.filename} ({d.role})" for d in case.documents) or case.filename
         c1.markdown(f"**Datenquelle:** {escape(MODE_LABELS.get(case.mode, case.mode))}  \n"
-                    f"**Dokument:** {escape(case.filename)}" + (f" ({case.page_count} PDF-Seiten)" if case.page_count else ""))
-        c2.metric("KI-Aufrufe in diesem Fall", case.extraction_runs)
+                    f"**Dokument(e):** {escape(docs)}")
+        c2.metric("KI-Extraktionsläufe", case.extraction_runs)
         c3.metric("Rohwerte", len(case.values))
-        counts = case.status_counts()
-        st.markdown(" ".join(chip(s, f"{STATUS_SHORT[s]}: {n}") for s, n in counts.items()), unsafe_allow_html=True)
-        _show_messages(case)
+        st.markdown(" ".join(chip(s, f"{STATUS_SHORT[s]}: {n}") for s, n in case.status_counts().items() if n),
+                    unsafe_allow_html=True)
+        show_messages(case)
         doc = get_doc()
         if case.mode == MODE_FRAME_ONLY and doc is not None and config.api_key() and can_extract(case)[0]:
             if st.button("KI-Extraktion für dieses Dokument starten", key="btn_extract_now"):
                 with st.spinner("KI-Extraktion läuft …"):
-                    run_ai_extraction(case, doc)
+                    run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=get_prev_doc())
                 st.rerun()
         if case.values:
-            st.markdown("**Weiter ohne Korrektur:**")
             l1, l2, l3 = st.columns(3)
-            l1.page_link(PAGES["overview"], label="Analyseübersicht", icon=":material/dashboard:")
-            l2.page_link(PAGES["data"], label="Daten ansehen/korrigieren (optional)", icon=":material/table_edit:")
-            l3.page_link(PAGES["export"], label="PDF-Bericht herunterladen", icon=":material/picture_as_pdf:")
-        if st.button("Analysefall schließen", key="btn_close"):
-            clear_case()
-            st.rerun()
+            l1.page_link(PAGES["overview"], label="Weiter zur Analyseübersicht", icon=":material/dashboard:")
+            l2.page_link(PAGES["data"], label="Daten prüfen/korrigieren (optional)", icon=":material/table_edit:")
+            l3.page_link(PAGES["export"], label="PDF-Bericht", icon=":material/picture_as_pdf:")
 
     with st.container(key="card_frame"):
-        st.markdown("#### B. Erkannter Berichtsrahmen")
-        st.caption("Unsichere Angaben sind markiert und können hier korrigiert werden. Korrekturen gelten als manuell.")
-        rows = []
-        for key, label in META_KEYS:
-            mf = case.meta[key]
-            rows.append({"Angabe": label, "Wert": mf.value or "", "Sicherheit": "unsicher" if mf.uncertain else "erkannt",
-                         "Herkunft": mf.source, "Hinweis": mf.note})
-        df = pd.DataFrame(rows)
+        st.markdown("#### Erkannter Berichtsrahmen")
+        st.caption("Unsichere Angaben sind markiert und können korrigiert werden (gilt dann als manuell).")
+        rows = [{"Angabe": label, "Wert": case.meta[k].value or "",
+                 "Sicherheit": "unsicher" if case.meta[k].uncertain else "erkannt", "Herkunft": case.meta[k].source,
+                 "Hinweis": case.meta[k].note} for k, label in META_KEYS]
         rev = st.session_state.get("editor_rev", 0)
-        edited = st.data_editor(
-            df, key=f"meta_editor_{case.case_id}_{rev}", hide_index=True, width="stretch",
-            disabled=["Angabe", "Sicherheit", "Herkunft", "Hinweis"],
-            column_config={"Wert": st.column_config.TextColumn("Wert (bearbeitbar)"),
-                           "Hinweis": st.column_config.TextColumn(width="large")},
-        )
+        edited = st.data_editor(pd.DataFrame(rows), key=f"meta_editor_{case.case_id}_{rev}", hide_index=True,
+                                width="stretch", disabled=["Angabe", "Sicherheit", "Herkunft", "Hinweis"],
+                                column_config={"Wert": st.column_config.TextColumn("Wert (bearbeitbar)")})
         changed = False
         for (key, _), new in zip(META_KEYS, edited["Wert"].tolist()):
             mf = case.meta[key]
             new = (new or "").strip() or None
             if new != (mf.value or None):
-                mf.value, mf.source, mf.uncertain = new, "manuell", new is None
-                mf.note = "Manuell gesetzt."
+                mf.value, mf.source, mf.uncertain, mf.note = new, "manuell", new is None, "Manuell gesetzt."
                 changed = True
         if changed:
-            st.session_state["editor_rev"] = rev + 1
+            bump_editor()
             st.rerun()
         if case.meta["standard"].value == "HGB" or case.meta["statement_type"].value == "Einzelabschluss":
-            st.warning("HGB-/Einzelabschlüsse werden in dieser Version nicht analysiert.")
+            st.warning("HGB-/Einzelabschlüsse werden nicht analysiert (nicht unterstützter Bereich).")
 
-    if case.page_selection_info:
-        with st.expander(f"Seitenauswahl für die Extraktion ({len(case.selected_pages)} von {case.page_count} Seiten)"):
-            st.caption("Alle Seiten wurden per Textsuche nach Titeln und typischen Zeilen der Konzern-Abschlussbestandteile "
-                       "bewertet. Nur die gewählten Seiten werden an die KI übertragen.")
+    if case.page_selection_info or case.extraction_log:
+        with st.expander("Geprüfte Abschnitte und Extraktionsprotokoll"):
             doc = get_doc()
-            st.dataframe(pd.DataFrame([{
-                "PDF-Seite": r["pdf_page"],
-                "gedruckte Seite": (doc.printed_label(r["pdf_page"]) if doc else None) or "–",
-                "vermuteter Inhalt": r["statement"],
-                "Punktzahl": r["score"] if r["score"] is not None else "Folgeseite",
-            } for r in case.page_selection_info]), hide_index=True, width="stretch")
+            st.markdown(f"**Haupttabellen (Stufe 1):** PDF-Seiten {', '.join(map(str, case.selected_pages)) or '–'}  \n"
+                        f"**Anhang (Stufe 2):** PDF-Seiten {', '.join(map(str, case.note_pages)) or '–'}")
+            if case.page_selection_info:
+                st.dataframe(pd.DataFrame([{
+                    "PDF-Seite": r["pdf_page"],
+                    "gedruckte Seite": (doc.printed_label(r["pdf_page"]) if doc else None) or "–",
+                    "vermuteter Inhalt": r["statement"],
+                    "Punktzahl": r["score"] if r["score"] is not None else "Folgeseite"}
+                    for r in case.page_selection_info]), hide_index=True, width="stretch")
+            if case.extraction_log:
+                st.dataframe(pd.DataFrame([{
+                    "Stufe": r["stage"], "Dokument": r["doc_role"], "Seiten": len(r["pages"]),
+                    "Felder": len(r["field_ids"]), "Zeichen": r.get("chars"), "Cache": "ja" if r["cached"] else "nein",
+                    "Modell": (r.get("info") or {}).get("model"), "Prompt": (r.get("info") or {}).get("prompt_version"),
+                    "Eingabe-Tokens": (r.get("info") or {}).get("input_tokens"),
+                    "Fehler": r.get("error") or ""} for r in case.extraction_log]), hide_index=True, width="stretch")
+            st.caption("Cache-Schlüssel: Dokument-Hash, Prompt-/Schemaversion, Modell, Effort, Seiten und Felder. "
+                       "Navigation löst keine neue Extraktion aus.")
 
 
-# --------------------------------------------------------------------------
+# ==========================================================================
 # 2. Daten und Korrekturen
-# --------------------------------------------------------------------------
-EDIT_COLS = ["Korrigierter Wert", "Korrekturgrund"]
+# ==========================================================================
+AV_BY_LABEL = {v: k for k, v in AVAILABILITY_LABELS.items()}
 
 
 def _on_values_edit(editor_key: str, value_keys: list[str]) -> None:
@@ -299,12 +294,18 @@ def _on_values_edit(editor_key: str, value_keys: list[str]) -> None:
         v = by_key.get(value_keys[int(idx)])
         if v is None:
             continue
-        new_val = changes.get("Korrigierter Wert", v.corrected_value)
-        if isinstance(new_val, float) and pd.isna(new_val):
-            new_val = None
-        reason = changes.get("Korrekturgrund", v.correction_reason)
-        apply_correction(case, v, None if new_val is None else float(new_val), reason or "")
-    st.session_state["editor_rev"] = st.session_state.get("editor_rev", 0) + 1
+        reason = changes.get("Korrekturgrund", v.correction_reason) or ""
+        if "Verfügbarkeit" in changes:
+            new_av = AV_BY_LABEL.get(changes["Verfügbarkeit"], v.availability)
+            set_availability(case, v, new_av, reason, changes.get("enthalten in", v.contained_in) or "")
+        elif "enthalten in" in changes:
+            v.contained_in = changes["enthalten in"] or ""
+        if "Korrigierter Wert" in changes or "Korrekturgrund" in changes:
+            new_val = changes.get("Korrigierter Wert", v.corrected_value)
+            if isinstance(new_val, float) and pd.isna(new_val):
+                new_val = None
+            apply_correction(case, v, None if new_val is None else float(new_val), reason)
+    bump_editor()
 
 
 def page_data() -> None:
@@ -313,286 +314,614 @@ def page_data() -> None:
     if case is None:
         return
     with st.container(key="card_data"):
-        st.markdown(f"#### Extrahierte Rohwerte ({escape(case.unit_label())})")
-        st.write("Alle extrahierten Werte sind bereits übernommen. Eine Bestätigung ist **nicht** erforderlich – diese "
-                 "Ansicht kann vollständig übersprungen werden. Tragen Sie nur bei erkannten Fehlern einen korrigierten "
-                 "Wert ein; der Originalwert bleibt erhalten. Leeren des Feldes nimmt die Korrektur zurück.")
+        st.markdown("#### Rohwerte mit Belegen")
+        st.write("Automatisch extrahierte Werte sind bereits übernommen und bleiben als „nicht manuell geprüft“ "
+                 "gekennzeichnet. Korrekturen sind optional; der Originalwert bleibt erhalten. „Verfügbarkeit“ "
+                 "unterscheidet fehlende Werte von „nicht separat ausgewiesen“, „nicht anwendbar“ und „Annahme“ – "
+                 "fehlend ist nicht null.")
         status_legend()
         if not case.values:
-            st.info("Für diesen Analysefall wurden noch keine Werte extrahiert.")
-            st.page_link(PAGES["report"], label="Zu „Bericht und Einstellungen“", icon=":material/arrow_back:")
+            st.info("Noch keine Rohwerte. Werte können nach einer Extraktion bzw. im Demofall bearbeitet werden.")
             return
+        c1, c2 = st.columns([1, 2])
+        scope = c1.segmented_control("Umfang", ["Kernfelder", "Alle Felder"], default="Kernfelder",
+                                     key="data_scope") or "Kernfelder"
+        only_open = c2.checkbox("nur fehlende/unklare Werte", key="data_open")
+        vals = [v for v in case.values if (scope == "Alle Felder" or (v.fdef and v.fdef.scope == SCOPE_CORE))
+                and (not only_open or v.status in (STATUS_MISSING, STATUS_UNCLEAR))]
         rows, keys = [], []
-        for v in case.values:
+        for v in vals:
             keys.append(v.key)
             rows.append({
-                "Position": v.field_name,
-                "Jahr": v.fiscal_year,
-                "Wirksamer Wert": format_value(v.effective_value),
-                "Status": STATUS_SHORT[v.status],
-                "Extrahierter Wert": format_value(v.value_original) if v.value_original is not None else "–",
-                "Korrigierter Wert": v.corrected_value,
-                "Korrekturgrund": v.correction_reason,
-                "PDF-Seite": v.pdf_page,
-                "gedr. Seite": v.printed_page or "",
+                "Position": v.field_name, "Jahr": v.fiscal_year, "Art": v.fdef.kind if v.fdef else "",
+                "Wirksamer Wert": format_value(v.effective_value) if v.effective_value is not None else "–",
+                "Einheit": f"{v.unit or ''} {v.currency or ''}".strip(), "Status": STATUS_SHORT[v.status],
+                "Verfügbarkeit": AVAILABILITY_LABELS.get(v.availability, v.availability),
+                "enthalten in": v.contained_in,
+                "Original (gedruckt)": v.value_as_printed or "–",
+                "Korrigierter Wert": v.corrected_value, "Korrekturgrund": v.correction_reason,
+                "PDF-Seite": v.pdf_page, "gedr. Seite": v.printed_page or "",
                 "Originalbezeichnung": v.label_original or "",
-                "Fundstellenprüfung (technisch)": v.evidence_check,
-                "Hinweis": v.note,
-                "Quelle": v.source,
+                "Fundstellenprüfung (technisch)": v.evidence_check, "Hinweis": v.note, "Quelle": v.source,
             })
         df = pd.DataFrame(rows)
-        editor_key = f"values_editor_{case.case_id}_{st.session_state.get('editor_rev', 0)}"
+        editor_key = f"values_editor_{case.case_id}_{st.session_state.get('editor_rev', 0)}_{scope}_{only_open}"
+        editable = ["Korrigierter Wert", "Korrekturgrund", "Verfügbarkeit", "enthalten in"]
         st.data_editor(
-            df, key=editor_key, hide_index=True, width="stretch", height=min(38 * (len(df) + 1) + 4, 620),
-            disabled=[c for c in df.columns if c not in EDIT_COLS],
+            df, key=editor_key, hide_index=True, width="stretch", height=min(36 * (len(df) + 1) + 4, 640),
+            disabled=[c for c in df.columns if c not in editable],
             column_config={
                 "Jahr": st.column_config.NumberColumn(format="%d"),
                 "PDF-Seite": st.column_config.NumberColumn(format="%d"),
-                "Korrigierter Wert": st.column_config.NumberColumn("Korrigierter Wert ✎", help="Optional. In der Einheit der Tabelle."),
+                "Verfügbarkeit": st.column_config.SelectboxColumn("Verfügbarkeit ✎",
+                                                                  options=list(AVAILABILITY_LABELS.values())),
+                "Korrigierter Wert": st.column_config.NumberColumn("Korrigierter Wert ✎",
+                                                                   help="In der Einheit der Zeile."),
                 "Korrekturgrund": st.column_config.TextColumn("Korrekturgrund ✎"),
-                "Hinweis": st.column_config.TextColumn(width="medium"),
+                "enthalten in": st.column_config.TextColumn("enthalten in ✎"),
             },
             on_change=_on_values_edit, args=(editor_key, keys),
         )
-        st.caption("„Fundstellenprüfung (technisch)“ vergleicht Betrag und Bezeichnung automatisch mit dem PDF-Text. "
-                   "Sie ist keine fachliche Prüfung durch einen Menschen.")
+        st.caption("Die technische Fundstellenprüfung vergleicht Betrag und Bezeichnung mit dem PDF-Text. Sie ist keine "
+                   "fachliche Bestätigung.")
 
     with st.container(key="card_evidence"):
-        st.markdown("#### Belege ansehen")
+        st.markdown("#### Beleg ansehen")
         with_src = [v for v in case.values if v.evidence or v.pdf_page]
         if not with_src:
-            st.caption("Keine Belegtexte vorhanden (z. B. beim Testdatensatz).")
+            st.caption("Keine Belegtexte vorhanden.")
         else:
-            labels = {f"{v.field_name} {v.fiscal_year} (PDF-Seite {v.pdf_page})": v for v in with_src}
-            choice = st.selectbox("Wert auswählen", list(labels), key="evidence_select")
-            v = labels[choice]
+            labels = {f"{v.field_name} {v.fiscal_year}" + (f" (PDF-S. {v.pdf_page})" if v.pdf_page else ""): v
+                      for v in with_src}
+            v = labels[st.selectbox("Wert auswählen", list(labels), key="evidence_select")]
             st.markdown(f"**Originalbezeichnung:** {escape(v.label_original or '–')}  \n"
-                        f"**Gedruckter Betrag:** `{escape(v.value_as_printed or '–')}` · **Einheit:** {escape(v.unit or '?')} "
-                        f"{escape(v.currency or '')}  \n**Belegtext:**")
+                        f"**Gedruckter Betrag:** `{escape(v.value_as_printed or '–')}` · **Einheit:** "
+                        f"{escape(v.unit or '?')} {escape(v.currency or '')} · **Stichtag:** {escape(v.stichtag or '–')}"
+                        f"  \n**Quelldokument:** {escape(v.source_filename or '–')} (Hash "
+                        f"{escape((v.source_doc_hash or '')[:12])}) · gedruckte Seite {escape(v.printed_page or '–')}")
             st.code(v.evidence or "–", language=None)
             doc = get_doc()
-            if doc is not None and v.pdf_page:
-                with st.expander(f"Vollständiger Text von PDF-Seite {v.pdf_page}"):
+            if doc is not None and v.pdf_page and v.source_doc_hash == doc.doc_hash:
+                with st.expander(f"Volltext PDF-Seite {v.pdf_page}"):
                     st.code(doc.page_text(v.pdf_page), language=None)
 
     if case.change_log:
         with st.container(key="card_log"):
             st.markdown("#### Änderungsprotokoll")
             st.dataframe(pd.DataFrame(case.change_log), hide_index=True, width="stretch")
-    st.page_link(PAGES["overview"], label="Weiter zur Analyseübersicht", icon=":material/arrow_forward:")
 
 
-# --------------------------------------------------------------------------
-# 3. Datenaufbereitung
-# --------------------------------------------------------------------------
-ADJ_COLS = ["Position", "Vorgesehene Anpassung", "Begründung"]
+# ==========================================================================
+# 3. Strukturbilanz
+# ==========================================================================
+HR_COLS = ["ID", "Jahr", "Bezeichnung", "Buchwert", "Zeitwert", "Fristigkeit", "Beleg", "Ansetzen", "Betrag"]
 
 
-def _on_prep_notes(key: str) -> None:
-    case = get_case()
-    if case is not None:
-        case.prep_notes = st.session_state.get(key, "")
+def _num(x) -> Optional[float]:
+    return None if x is None or (isinstance(x, float) and pd.isna(x)) else float(x)
 
 
-def _on_adjust_edit(editor_key: str) -> None:
+def _on_hr_edit(editor_key: str) -> None:
     case = get_case()
     if case is None:
         return
     delta = st.session_state.get(editor_key, {})
-    case.planned_adjustments = [r for r in _apply_delta(case.planned_adjustments, delta, ADJ_COLS)
-                                if any(str(r.get(c) or "").strip() for c in ADJ_COLS)]
-    st.session_state["prep_rev"] = st.session_state.get("prep_rev", 0) + 1
+    recs = [{"ID": h.rid, "Jahr": h.year, "Bezeichnung": h.label, "Buchwert": h.book_value, "Zeitwert": h.fair_value,
+             "Fristigkeit": h.maturity, "Beleg": h.evidence, "Ansetzen": h.active} for h in case.hidden_reserves]
+    new = []
+    for i, r in enumerate(apply_delta(recs, delta, HR_COLS)):
+        if not r.get("Jahr"):
+            continue
+        old = next((h for h in case.hidden_reserves if h.rid == r.get("ID")), None)
+        new.append(HiddenReserve(rid=r.get("ID") or f"SR-M{i + 1}", year=int(r["Jahr"]),
+                                 label=r.get("Bezeichnung") or "Stille Reserve (manuell)",
+                                 book_value=_num(r.get("Buchwert")), fair_value=_num(r.get("Zeitwert")),
+                                 maturity=r.get("Fristigkeit") or "langfristig", evidence=r.get("Beleg") or "",
+                                 active=bool(r.get("Ansetzen")), note=old.note if old else "Manuelle Eingabe"))
+    case.hidden_reserves = new
+    case.change_log.append({"zeit": _now(), "feld": "Stille Reserven", "jahr": None, "original": None, "alt": None,
+                            "neu": f"{sum(h.active for h in new)} angesetzt", "grund": "Nutzerentscheidung (O-4)"})
+    bump_editor()
 
 
-def page_prep() -> None:
-    st.title("Datenaufbereitung")
+def page_structure() -> None:
+    st.title("Strukturbilanz")
     case = _require_case()
+    if case is None or not _require_values(case):
+        return
+    res = get_result(case)
+    unit = case.unit_label()
+    st.caption(f"Methodenprofil: {res.profile.name} (Formelversion {res.profile.formula_version}). Berichtete Werte "
+               "bleiben unverändert; die bilanzanalytischen Werte entstehen nur über die gezeigten Überleitungen.")
+    with st.container(key="card_struct"):
+        st.markdown(f"#### Bilanzanalytische Strukturbilanz {_year_label(res)}")
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Aktiva**")
+            st.markdown(lines_table({y: res.structures[y].aktiva_lines for y in res.years}, unit),
+                        unsafe_allow_html=True)
+        with right:
+            st.markdown("**Passiva**")
+            st.markdown(lines_table({y: res.structures[y].passiva_lines for y in res.years}, unit),
+                        unsafe_allow_html=True)
+    with st.container(key="card_bridge"):
+        st.markdown("#### Überleitung Eigenkapital (berichtet → bilanzanalytisch)")
+        st.markdown(lines_table({y: res.structures[y].bridge_lines for y in res.years}, unit), unsafe_allow_html=True)
+        for y in res.years:
+            s = res.structures[y]
+            for a in s.assumptions:
+                st.caption(f"Annahme: {a}")
+            for n in s.notes:
+                st.caption(f"Hinweis: {n}")
+            for k, why in s.missing.items():
+                st.warning(f"{k} {y} nicht berechenbar: {why}")
+    with st.container(key="card_struct_ctl"):
+        st.markdown("#### Kontrollen")
+        st.markdown(controls_table([c for y in res.years for c in res.structures[y].controls]), unsafe_allow_html=True)
+    with st.container(key="card_hr"):
+        st.markdown("#### Stille Reserven / stille Lasten (nur Nutzereingabe, O-4)")
+        st.write("Angesetzt wird nur, was Sie mit „Ansetzen“ aktivieren. Betrag = Buchwert − beizulegender Zeitwert der "
+                 "Finanzverbindlichkeit (positiv = stille Reserve: + EK, − FK). Im Standardprofil ist nichts angesetzt.")
+        df = pd.DataFrame([{"ID": h.rid, "Jahr": h.year, "Bezeichnung": h.label, "Buchwert": h.book_value,
+                            "Zeitwert": h.fair_value, "Fristigkeit": h.maturity, "Beleg": h.evidence,
+                            "Ansetzen": h.active, "Betrag": h.amount} for h in case.hidden_reserves], columns=HR_COLS)
+        ekey = f"hr_editor_{case.case_id}_{st.session_state.get('editor_rev', 0)}"
+        st.data_editor(df, key=ekey, num_rows="dynamic", hide_index=True, width="stretch", disabled=["ID", "Betrag"],
+                       column_config={"Jahr": st.column_config.NumberColumn(format="%d"),
+                                      "Fristigkeit": st.column_config.SelectboxColumn(
+                                          options=["langfristig", "kurzfristig"]),
+                                      "Ansetzen": st.column_config.CheckboxColumn("Ansetzen ✎")},
+                       on_change=_on_hr_edit, args=(ekey,))
+
+
+# ==========================================================================
+# 4. Erfolgsspaltung
+# ==========================================================================
+RC_COLS = ["ID", "Jahr", "Sachverhalt", "Von", "Nach", "GuV-Bereich", "Betrag", "Feld", "Regel", "Beleg", "Begründung",
+           "Status", "Überlappungsgruppe", "Herkunft", "mehrdeutig", "wirksam"]
+
+
+def _rc_records(case: AnalysisCase, res) -> list[dict]:
+    recs = []
+    for rc in case.reclassifications:
+        sp = res.splits.get(rc.year)
+        applied = next((e for e in (sp.entries if sp else []) if e.rc.rid == rc.rid), None)
+        recs.append({"ID": rc.rid, "Jahr": rc.year, "Sachverhalt": rc.issue, "Von": rc.from_pot,
+                     "Nach": applied.to_pot if applied else rc.to_pot, "GuV-Bereich": rc.pl_area,
+                     "Betrag": applied.amount if applied else rc.amount,
+                     "Feld": FIELD_BY_ID[rc.field_id].name if rc.field_id in FIELD_BY_ID else "",
+                     "Regel": rc.rule, "Beleg": rc.evidence, "Begründung": rc.reason, "Status": rc.status,
+                     "Überlappungsgruppe": rc.overlap_group, "Herkunft": rc.origin,
+                     "mehrdeutig": "ja" if rc.ambiguous else "",
+                     "wirksam": ("ja" if applied and applied.applied else "nein") +
+                                (f" – {applied.note}" if applied and applied.note else "")})
+    return recs
+
+
+def _on_rc_edit(editor_key: str, recs: list[dict]) -> None:
+    case = get_case()
     if case is None:
         return
-    with st.container(key="card_prep_info"):
-        st.markdown("#### Vorgesehene Bereinigung")
-        st.write(
-            "Hier sollen später beschlossene Bereinigungen (z. B. Umgliederungen oder gesonderte Behandlung einzelner "
-            "Bilanzpositionen) nachvollziehbar dokumentiert und angewendet werden. Die Regeln sind noch **nicht "
-            "festgelegt**. Deshalb nimmt diese Version **keine automatischen Anpassungen** vor: Alle Finanzwerte bleiben "
-            "unverändert. Notizen und vorgesehene Anpassungen werden nur gespeichert und im PDF-Bericht aufgeführt."
-        )
-        st.markdown('<div class="ba-placeholder">Platzhalter: Bereinigungsregel 1 · Bereinigungsregel 2 · '
-                    'Bereinigungsregel 3 – Berechnungs-/Bereinigungsregel noch nicht festgelegt.</div>',
-                    unsafe_allow_html=True)
+    delta = st.session_state.get(editor_key, {})
+    now = _now()
+    by_id = {r.rid: r for r in case.reclassifications}
+    for idx, ch in delta.get("edited_rows", {}).items():
+        rc = by_id.get(recs[int(idx)]["ID"])
+        if rc is None:
+            continue
+        if "Status" in ch and ch["Status"] != rc.status:
+            if ch["Status"] == RC_ACCEPTED:
+                conflict = check_overlap_conflict(case, rc)
+                if conflict:
+                    case.messages.append(("warning", f"{rc.rid}: nicht übernommen – {conflict}"))
+                    continue
+            rc.status, rc.decided_at = ch["Status"], now
+            case.change_log.append({"zeit": now, "feld": f"Umbuchung {rc.rid}", "jahr": rc.year, "original": None,
+                                    "alt": None, "neu": rc.status, "grund": ch.get("Begründung", rc.reason)})
+        for col, attr in (("Begründung", "reason"), ("Beleg", "evidence"), ("Überlappungsgruppe", "overlap_group"),
+                          ("Sachverhalt", "issue")):
+            if col in ch:
+                setattr(rc, attr, ch[col] or "")
+        if not rc.field_id:
+            for col, attr in (("Von", "from_pot"), ("Nach", "to_pot"), ("GuV-Bereich", "pl_area")):
+                if col in ch and ch[col]:
+                    setattr(rc, attr, ch[col])
+            if "Betrag" in ch:
+                rc.amount = _num(ch["Betrag"])
+    for i in sorted((int(x) for x in delta.get("deleted_rows", [])), reverse=True):
+        rc = by_id.get(recs[i]["ID"])
+        if rc is not None and rc.origin == "manuell":
+            case.reclassifications.remove(rc)
+        elif rc is not None:  # Regelvorschläge werden nicht gelöscht, sondern verworfen (nachvollziehbar)
+            rc.status, rc.decided_at = RC_REJECTED, now
+    for row in delta.get("added_rows", []):
+        year = int(row.get("Jahr") or case.latest_year())
+        n = len([r for r in case.reclassifications if r.year == year]) + 1
+        case.reclassifications.append(Reclassification(
+            rid=f"U-{year}-M{n:02d}", year=year, issue=row.get("Sachverhalt") or "manuelle Umbuchung",
+            from_pot=row.get("Von") or "A", to_pot=row.get("Nach") or "C", pl_area=row.get("GuV-Bereich") or "ertrag",
+            amount=_num(row.get("Betrag")), evidence=row.get("Beleg") or "", reason=row.get("Begründung") or "",
+            status=RC_PROPOSED, overlap_group=row.get("Überlappungsgruppe") or "", origin="manuell"))
+    bump_editor()
 
-    with st.container(key="card_prep_notes"):
-        st.markdown("#### Notizen")
-        nkey = f"prep_notes_{case.case_id}"
-        if nkey not in st.session_state:
-            st.session_state[nkey] = case.prep_notes
-        st.text_area("Kommentare zur Datenaufbereitung (optional)", key=nkey, on_change=_on_prep_notes, args=(nkey,),
-                     height=120)
-        st.markdown("#### Vorgesehene Anpassungen (nur Dokumentation)")
-        df = pd.DataFrame(case.planned_adjustments or [], columns=ADJ_COLS)
-        ekey = f"adj_editor_{case.case_id}_{st.session_state.get('prep_rev', 0)}"
+
+def page_split() -> None:
+    st.title("Erfolgsspaltung A/B/C/D")
+    case = _require_case()
+    if case is None or not _require_values(case):
+        return
+    res = get_result(case)
+    unit = case.unit_label()
+    st.info(POT_NOTE + " Kein „adjusted EBIT“ als Topf A.")
+    with st.container(key="card_pots"):
+        st.markdown(f"#### Töpfe {_year_label(res)} ({unit})")
+        rows = []
+        for pot in "ABCD":
+            rows.append({"Topf": POT_LABELS[pot], **{str(y): amount(res.splits[y].pots.get(pot)) for y in res.years}})
+        rows.append({"Topf": "Summe A+B+C+D", **{
+            str(y): amount(sum(res.splits[y].pots.values())) if all(v is not None for v in res.splits[y].pots.values())
+            else "–" for y in res.years}})
+        rows.append({"Topf": "Ergebnis vor Steuern laut GuV", **{str(y): amount(res.splits[y].ebt) for y in res.years}})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        for y in res.years:
+            sp = res.splits[y]
+            st.caption(f"{y}: A-Ausgangswert = Betriebsergebnis laut GuV {amount(sp.a_reported)}; B = "
+                       f"{sp.b_source or 'nicht ermittelbar'}; Betriebsleistung (bereinigt) {amount(sp.betriebsleistung)},"
+                       f" Betriebsaufwand (bereinigt, Restgröße) {amount(sp.betriebsaufwand)}. Stand: {sp.state_label}.")
+            for k, why in sp.missing.items():
+                st.warning(f"{k} {y} nicht ermittelbar: {why}")
+            for d in sp.deviations:
+                st.warning(d)
+    with st.container(key="card_register"):
+        st.markdown("#### Umbuchungsregister")
+        st.write("Nur Einträge mit Status **übernommen** wirken. Eine Umbuchung verschiebt den Betrag zwischen Töpfen; "
+                 "die Summe A+B+C+D bleibt unverändert. Mehrdeutige Vorschläge brauchen eine Einzelentscheidung. "
+                 "Einträge einer Überlappungsgruppe werden nie doppelt gezählt. Umbuchungen aus B gelten als "
+                 "Methodenabweichung. Löschen einer Regelzeile setzt sie auf „verworfen“.")
+        c1, c2 = st.columns(2)
+        if c1.button("Standardregeln vorschlagen (fehlende ergänzen)", key="btn_propose"):
+            n = propose_standard_reclasses(case, Inputs(case), res.years)
+            case.messages.append(("info", f"{n} neue Vorschläge ergänzt."))
+            bump_editor()
+            st.rerun()
+        if c2.button("Eindeutige Standardvorschläge übernehmen", key="btn_accept_std"):
+            now, n = _now(), 0
+            for rc in case.reclassifications:
+                if rc.status == RC_PROPOSED and rc.rule and not rc.ambiguous and not check_overlap_conflict(case, rc):
+                    rc.status, rc.decided_at, rc.decision_note = RC_ACCEPTED, now, "Sammelübernahme eindeutiger Regeln"
+                    n += 1
+            case.change_log.append({"zeit": now, "feld": "Umbuchungsregister", "jahr": None, "original": None,
+                                    "alt": None, "neu": f"{n} übernommen", "grund": "Sammelübernahme eindeutiger Regeln"})
+            bump_editor()
+            st.rerun()
+        recs = _rc_records(case, res)
+        ekey = f"rc_editor_{case.case_id}_{st.session_state.get('editor_rev', 0)}"
         st.data_editor(
-            df, key=ekey, num_rows="dynamic", hide_index=True, width="stretch",
-            column_config={"Position": st.column_config.SelectboxColumn(
-                options=[f.name for f in FIELD_CATALOG] + ["Sonstige Position"], required=False)},
-            on_change=_on_adjust_edit, args=(ekey,),
+            pd.DataFrame(recs, columns=RC_COLS), key=ekey, num_rows="dynamic", hide_index=True, width="stretch",
+            disabled=["ID", "Feld", "Regel", "Herkunft", "mehrdeutig", "wirksam"],
+            column_config={
+                "Jahr": st.column_config.NumberColumn(format="%d"),
+                "Status": st.column_config.SelectboxColumn("Status ✎", options=RC_STATUSES, required=True),
+                "Von": st.column_config.SelectboxColumn(options=list("ABCD")),
+                "Nach": st.column_config.SelectboxColumn(options=list("ABCD")),
+                "GuV-Bereich": st.column_config.SelectboxColumn(options=["ertrag", "aufwand", "finanz"]),
+                "Betrag": st.column_config.NumberColumn("Ergebnisbeitrag", format="%.1f",
+                                                        help="Bei Regeln mit Feldbezug aus dem aktuellen Rohwert; "
+                                                             "nur manuelle Einträge sind direkt editierbar."),
+            },
+            on_change=_on_rc_edit, args=(ekey, recs),
         )
-
-    with st.container(key="card_prep_values"):
-        st.markdown("#### Werte nach Aufbereitung")
-        st.caption("Identisch mit den Rohwerten – es wurde keine Anpassung angewendet.")
-        if case.values:
-            st.markdown(raw_table_html(case), unsafe_allow_html=True)
+        show_messages(case, 3)
+    with st.container(key="card_split_ctl"):
+        st.markdown("#### Kontrollen")
+        st.markdown(controls_table([c for y in res.years for c in res.splits[y].controls]), unsafe_allow_html=True)
 
 
-# --------------------------------------------------------------------------
-# 4. Analyseübersicht
-# --------------------------------------------------------------------------
-def _headline(case: AnalysisCase) -> None:
-    m = case.meta
-    items = [("Unternehmen", m["company"].value), ("Abschluss", f"{m['standard'].value or '?'} · {m['statement_type'].value or '?'}"),
-             ("Geschäftsjahr", m["fiscal_year"].value), ("Vergleichsjahre", m["comparison_years"].value),
-             ("Einheit", case.unit_label()), ("GuV-Verfahren", m["pl_method"].value)]
-    html = "".join(f"<div>{escape(k)}<br><b>{escape(v or 'unklar')}</b></div>" for k, v in items)
-    st.markdown(f'<div class="ba-headline">{html}</div>', unsafe_allow_html=True)
-
-
-def _raw_tile(case: AnalysisCase, fid: str, key: str) -> None:
-    f = FIELD_BY_ID[fid]
-    years = case.years()
-    latest = case.latest_year()
+# ==========================================================================
+# 5. Analyseübersicht
+# ==========================================================================
+def _tile(label: str, value: str, sub: str, key: str) -> None:
     with st.container(key=f"card_tile_{key}"):
-        v = case.get(fid, latest) if latest else None
-        st.markdown(f'<div class="ba-tile-label">{escape(f.name)}</div>', unsafe_allow_html=True)
-        if v is None or v.effective_value is None:
-            st.markdown('<div class="ba-tile-value" style="color:#8a94a6">nicht verfügbar</div>', unsafe_allow_html=True)
-        else:
-            sub = f"{latest} · {escape(case.unit_label())}"
-            prev_years = [y for y in years if y < latest]
-            if prev_years:
-                pv = case.get(fid, prev_years[-1])
-                if pv is not None and pv.effective_value is not None:
-                    sub += f" · Veränderung zu {prev_years[-1]}: {escape(change_text(v.effective_value, pv.effective_value))}"
-            src = f"PDF-Seite {v.pdf_page}" if v.pdf_page else v.source
-            st.markdown(f'<div class="ba-tile-value">{escape(format_value(v.effective_value))}</div>'
-                        f'<div class="ba-tile-sub">{sub}</div>'
-                        f'<div class="ba-tile-sub">{chip(v.status, STATUS_SHORT[v.status])} {escape(src)}</div>',
-                        unsafe_allow_html=True)
-        raw_chart(case, [fid], height=150, key=f"tile_{key}")
+        st.markdown(f'<div class="ba-tile-label">{escape(label)}</div><div class="ba-tile-value">{escape(value)}</div>'
+                    f'<div class="ba-tile-sub">{escape(sub)}</div>', unsafe_allow_html=True)
 
 
-def _metric_tile(m: mx.MetricDef, case: AnalysisCase, key: str) -> None:
-    res = mx.evaluate(m, case, case.latest_year())
-    with st.container(key=f"card_metric_{key}"):
-        st.markdown(f'<div class="ba-tile-label">{escape(m.name)}</div>'
-                    f'<div class="ba-tile-sub">{escape(m.area)}{" · vorläufiger Beispielname" if m.is_example_name else ""}</div>',
-                    unsafe_allow_html=True)
-        if res.value is None:
-            st.markdown(f'<div class="ba-placeholder" style="margin:.5rem 0">{escape(res.status)}</div>'
-                        f'<div class="ba-tile-sub">Erklärung: {escape(m.explanation)}</div>', unsafe_allow_html=True)
-        else:  # erst nach Beschluss einer Berechnungsregel erreichbar
-            st.markdown(f'<div class="ba-tile-value">{format_value(res.value, 2)} {escape(m.unit)}</div>'
-                        f'<div class="ba-tile-sub">Formel: {escape(m.formula_text or "")}</div>', unsafe_allow_html=True)
+def _metrics_df(res) -> pd.DataFrame:
+    rows = []
+    for mid in res.selected:
+        md = METRIC_BY_ID[mid]
+        cur = res.metric(mid, res.t)
+        prev = res.metric(mid, res.t1) if res.t1 else None
+        rows.append({"Kennung": md.code, "Kennzahl": md.name, str(res.t1 or "t−1"): metric_value(prev, short=True),
+                     str(res.t): metric_value(cur, short=True), "Veränderung": metric_change(cur, prev),
+                     "Hypothese": md.hypothesis, "Richtung": tendency(cur, prev, md.hypothesis),
+                     "Basis": md.basis + (f" · {cur.variant}" if cur and cur.variant else "")})
+    return pd.DataFrame(rows)
 
 
 def page_overview() -> None:
     case = _require_case()
     if case is None:
         return
-    st.title(f"Analyseübersicht {case.latest_year() or ''}".strip())
+    res = get_result(case)
+    st.title(f"Analyseübersicht {res.t or ''}".strip())
+    m = case.meta
     with st.container(key="card_head"):
-        _headline(case)
-        counts = case.status_counts()
-        st.markdown(" ".join(chip(s, f"{STATUS_SHORT[s]}: {n}") for s, n in counts.items() if n), unsafe_allow_html=True)
-        st.caption("Veränderungen werden neutral dargestellt (keine Bewertung als gut/schlecht).")
-    if not case.values:
-        st.info("Noch keine Rohwerte extrahiert. Die Kennzahlenplätze sind unten dennoch sichtbar.")
-    else:
-        st.markdown("### Berichtete Rohwerte")
-        cols = st.columns(4)
-        for col, fid in zip(cols, ["umsatzerloese", "operatives_ergebnis", "bilanzsumme", "operativer_cashflow"]):
-            with col:
-                _raw_tile(case, fid, fid)
-    st.markdown("### Kennzahlen (Platzhalter)")
-    examples = [m for m in mx.METRICS if m.is_example_name] + [m for m in mx.METRICS if not m.is_example_name][:2]
-    cols = st.columns(3)
-    for i, m in enumerate(examples):
-        with cols[i % 3]:
-            _metric_tile(m, case, m.metric_id)
-    if case.values:
-        with st.container(key="card_keyraw"):
-            st.markdown("#### Wichtige Rohdaten")
-            st.markdown(raw_table_html(case), unsafe_allow_html=True)
-            status_legend()
+        items = [("Unternehmen", m["company"].value),
+                 ("Abschluss", f"{m['standard'].value or '?'} · {m['statement_type'].value or '?'}"),
+                 ("Geschäftsjahr", m["fiscal_year"].value), ("Vergleichsjahr", str(res.t1) if res.t1 else None),
+                 ("Einheit", case.unit_label()), ("Methodenprofil", res.profile.name)]
+        st.markdown('<div class="ba-headline">' + "".join(f"<div>{escape(k)}<br><b>{escape(v or 'unklar')}</b></div>"
+                                                           for k, v in items) + "</div>", unsafe_allow_html=True)
+        st.caption(data_status_line(case) + " Darstellung neutral – kein Kreditscore, kein Kreditvotum.")
+        if res.open_reclass_count():
+            st.warning(f"Vorläufig: {res.open_reclass_count()} Umbuchungsvorschläge sind offen (Seite Erfolgsspaltung).")
+        failed = [c for c in res.all_controls() if c.ok is False]
+        if failed:
+            st.warning("Nicht erfüllte Kontrollen: " + "; ".join(c.name for c in failed))
+    if not case.values or res.t is None:
+        st.info("Noch keine Rohwerte – Ergebnisse nicht berechenbar.")
+        return
+    t, t1 = res.t, res.t1
+    s, sp = res.structures[t], res.splits[t]
+    cols = st.columns(4)
+    with cols[0]:
+        _tile("Strukturbilanzsumme", amount(s.sbs), f"{t} · {case.unit_label()}", "sbs")
+    with cols[1]:
+        _tile("EK bilanzanalytisch", amount(s.ek), f"{t} · berichtet {amount(s.ek_reported)}", "ek")
+    with cols[2]:
+        _tile("Topf A (ordentl. Betriebserfolg)", amount(sp.a), f"{t} · {sp.state_label}", "a")
+    with cols[3]:
+        _tile("ROI (A / SBS)", metric_value(res.metric("roi", t)),
+              f"{t1}: {metric_value(res.metric('roi', t1))}" if t1 else "", "roi")
+    with st.container(key="card_ov_metrics"):
+        st.markdown("#### Ausgewählte Kennzahlen")
+        st.dataframe(_metrics_df(res), hide_index=True, width="stretch")
+        st.page_link(PAGES["metrics"], label="Details mit Formeln und Eingängen", icon=":material/arrow_forward:")
+    with st.container(key="card_ov_summary"):
+        st.markdown("#### Beschreibende Zusammenfassung")
+        for line in summary_lines(case, res)[2:]:
+            st.markdown(f"- {escape(line)}")
 
 
-# --------------------------------------------------------------------------
-# 5. Kennzahlen und Vergleiche
-# --------------------------------------------------------------------------
+# ==========================================================================
+# 6. Kennzahlen und Zeitvergleich
+# ==========================================================================
+def _on_select_metrics(key: str) -> None:
+    case = get_case()
+    if case is not None:
+        labels = st.session_state.get(key, [])
+        case.selected_metrics = [m.metric_id for m in METRICS if f"{m.code} {m.name}" in labels]
+
+
 def page_metrics() -> None:
-    st.title("Kennzahlen und Vergleiche")
+    st.title("Kennzahlen und Zeitvergleich")
+    case = _require_case()
+    if case is None or not _require_values(case):
+        return
+    res = get_result(case)
+    with st.container(key="card_select"):
+        st.markdown("#### Kennzahlenauswahl")
+        key = f"metric_select_{case.case_id}"
+        options = [f"{m.code} {m.name}" for m in METRICS]
+        if key not in st.session_state:
+            st.session_state[key] = [f"{METRIC_BY_ID[x].code} {METRIC_BY_ID[x].name}" for x in res.selected]
+        st.multiselect("Diese Auswahl steuert Übersicht, Zeitvergleich und PDF-Bericht.", options, key=key,
+                       on_change=_on_select_metrics, args=(key,))
+        st.caption("Quoten in %, Veränderungen in Prozentpunkten (PP); E1 als Faktor mit Wachstum in %. ⚠ = Wert nicht "
+                   "wie üblich interpretierbar (z. B. negativer Nenner). Richtung nur bei gleicher Basis.")
+    with st.container(key="card_mtable"):
+        st.markdown(f"#### Zeitvergleich {_year_label(res)}")
+        st.dataframe(_metrics_df(res), hide_index=True, width="stretch")
+        chart_rows = [{"Kennzahl": METRIC_BY_ID[mid].code, "Jahr": str(y), "Wert in %": r.value * 100}
+                      for mid in res.selected if METRIC_BY_ID[mid].unit == UNIT_QUOTE
+                      for y in res.years if (r := res.metric(mid, y)) and r.available]
+        if chart_rows:
+            st.altair_chart(alt.Chart(pd.DataFrame(chart_rows)).mark_bar().encode(
+                x=alt.X("Kennzahl:N", title=None, sort=None), xOffset="Jahr:N", y=alt.Y("Wert in %:Q"),
+                color=alt.Color("Jahr:N", scale=alt.Scale(range=["#9db7f0", "#1f3fbf"]),
+                                legend=alt.Legend(orient="bottom")),
+                tooltip=["Kennzahl", "Jahr", alt.Tooltip("Wert in %:Q", format=".2f")]).properties(height=240),
+                width="stretch")
+    for mid in res.selected:
+        md = METRIC_BY_ID[mid]
+        with st.expander(f"{md.code} {md.name} – Formel, Eingänge, Einschränkungen"):
+            st.markdown(f"**Formel:** {escape(md.formula)}  \n**Basis:** {escape(md.basis)} · **Hypothese:** "
+                        f"{md.hypothesis} · **Quelle:** {escape(md.source)}  \n{escape(md.explanation)}")
+            for y in res.years:
+                r = res.metric(mid, y)
+                st.markdown(f"**{y}: {metric_value(r)}**" + (f" · Variante: {escape(r.variant)}" if r.variant else ""))
+                if not r.available:
+                    st.warning(r.reason)
+                if r.interpretation_note:
+                    st.warning(r.interpretation_note)
+                for w in r.warnings:
+                    st.caption(f"Einschränkung: {w}")
+                st.dataframe(pd.DataFrame([{
+                    "Eingang": o.label,
+                    "Wert": "fehlt" if o.value is None else amount(o.value, 0 if abs(o.value) >= 100 else 3),
+                    "Herkunft": o.source, "Hinweis": o.note} for o in r.operands]), hide_index=True, width="stretch")
+                st.caption(f"Formelversion {r.formula_version} · Profil {r.profile_id} · Einheit {r.unit}")
+    with st.container(key="card_catalog"):
+        st.markdown("#### Kennzahlenkatalog – Erweiterungen (nicht umgesetzt)")
+        st.dataframe(pd.DataFrame([{"Kennung": c, "Kennzahl": n, "Formel (Formelblatt 4.2/4.3)": f,
+                                    "Status": "nicht umgesetzt"} for c, n, f in PLANNED]), hide_index=True,
+                     width="stretch")
+
+
+# ==========================================================================
+# 7. ROI-Baum
+# ==========================================================================
+def _roi_dot(res, year: int, prev: Optional[int]) -> str:
+    tree = res.roi[year]
+    ptree = res.roi.get(prev) if prev else None
+    out = ['digraph G { rankdir=LR; ranksep=0.35; nodesep=0.12; node [shape=box, style="rounded,filled", fillcolor="#ffffff", color="#1f3fbf", '
+           'fontname="Helvetica", fontsize=10]; edge [color="#8a94a6"];']
+    for n in tree.nodes:
+        pv = ptree.get(n.node_id) if ptree else None
+        label = f"{n.label}\\n{year}: {node_value(n.value, n.unit)}"
+        if pv is not None:
+            label += f"\\n{prev}: {node_value(pv.value, pv.unit)}"
+        if n.formula and n.kind == "kennzahl":
+            label += f"\\n({n.formula})"
+        fill = {"rest": "#fff4e5", "fehlt": "#eef0f4", "kennzahl": "#eef2fb"}.get(n.kind, "#ffffff")
+        out.append(f'"{n.node_id}" [label="{label.replace(chr(34), chr(39))}", fillcolor="{fill}"];')
+        if n.parent:
+            out.append(f'"{n.parent}" -> "{n.node_id}";')
+    out.append("}")
+    return "\n".join(out)
+
+
+def page_roi() -> None:
+    st.title("ROI-Baum")
+    case = _require_case()
+    if case is None or not _require_values(case):
+        return
+    res = get_result(case)
+    st.caption("ROI = (A / Umsatz) × (Umsatz / SBS) = (A / EK) × (EK / SBS) = A / SBS mit Jahresendwerten. A/EK ist eine "
+               "Baumgröße und nicht E8. Orange = Restgröße, grau = nicht verfügbar. Keine Ampel für absolute Größen.")
+    with st.container(key="card_roi"):
+        st.graphviz_chart(_roi_dot(res, res.t, res.t1), width="stretch")
+    with st.container(key="card_roi_tbl"):
+        st.markdown("#### Werte und Veränderung")
+        rows = []
+        for n in res.roi[res.t].nodes:
+            pv = res.roi[res.t1].get(n.node_id) if res.t1 else None
+            ch = "–"
+            if pv and pv.value is not None and n.value is not None:
+                d = n.value - pv.value
+                ch = (f"{d * 100:+.2f} PP" if n.unit == "quote" else f"{d:+.4f}" if n.unit == "faktor"
+                      else f"{d:+,.0f}").replace(",", "X").replace(".", ",").replace("X", ".")
+            rows.append({"Größe": n.label, str(res.t1): node_value(pv.value, pv.unit) if pv else "–",
+                         str(res.t): node_value(n.value, n.unit), "Veränderung": ch, "Art": n.kind,
+                         "Formel/Hinweis": " · ".join(x for x in (n.formula, n.note) if x)})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        for x in res.roi[res.t].notes:
+            st.caption(x)
+        st.markdown(controls_table([c for y in res.years for c in res.roi[y].controls]), unsafe_allow_html=True)
+
+
+# ==========================================================================
+# 8. Branchenvergleich
+# ==========================================================================
+NO_DS = "(kein Datensatz – Vergleich nicht verfügbar)"
+
+
+def page_industry() -> None:
+    st.title("Branchenvergleich")
+    case = _require_case()
+    if case is None or not _require_values(case):
+        return
+    res = get_result(case)
+    ds = load_datasets()
+    with st.container(key="card_ds"):
+        st.markdown("#### Datensatz wählen (O-7)")
+        st.write(industry_hint(case.meta["company"].value))
+        options = [NO_DS] + list(ds)
+        cur = case.industry_dataset if case.industry_dataset in ds else NO_DS
+        choice = st.selectbox("Bundesbank-Datensatz", options, index=options.index(cur),
+                              format_func=lambda k: ds[k].label if k in ds else k, key=f"ds_{case.case_id}")
+        new = choice if choice in ds else None
+        if new != case.industry_dataset:
+            case.industry_dataset = new
+            st.rerun()
+        if new:
+            meta = ds[new].meta
+            st.markdown(f"**Herausgeber:** {escape(meta['herausgeber'])} · **Publikation:** {escape(meta['publikation'])}"
+                        f" · **Ausgabe:** {escape(meta['ausgabe'])} · **Seite:** {escape(meta['seite_tabelle'])}  \n"
+                        f"**Branche:** {escape(meta['branche'])} ({escape(meta['wz_code'])}) · **Größenklasse:** "
+                        f"{escape(meta['groessenklasse'])} · **Rechtsform:** {escape(meta['rechtsform'])} · "
+                        f"**Statistik:** {escape(meta['statistik'])} · **Bezugsjahre:** "
+                        f"{', '.join(map(str, ds[new].years()))}  \n**Prüfstatus:** {escape(meta['pruefstatus'])}  \n"
+                        f"{escape(meta['pruefnotiz'])}  \nQuelle: {escape(meta['quelle_url'])}")
+            st.caption(f"Referenzdatei-Version: {DATA_VERSION}")
+    comps = compare(res, case.industry_dataset)
+    with st.container(key="card_cmp"):
+        st.markdown(f"#### Neutraler Abstand {res.t}")
+        rows = []
+        for c in comps:
+            if c.year != res.t:
+                continue
+            md = METRIC_BY_ID[c.metric_id]
+            rows.append({"Kurskennzahl": f"{md.code} {md.name}", "Unternehmen": metric_value(c.company, short=True),
+                         "Branche": (c.ref.printed + (" %" if c.ref.unit == "%" else "")) if c.ref else "nicht verfügbar",
+                         "Branchenjahr": c.ref.year if c.ref else "–", "Abstand": distance_text(c),
+                         "Vergleichbarkeit": c.comparability})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption("Der Abstand ist eine rechnerische Differenz (Unternehmen − Branche) ohne Urteil. Branchenwerte werden "
+                   "nie geschätzt; ohne passenden Datensatz gilt „nicht verfügbar“.")
+        for c in comps:
+            if c.year == res.t and c.ref is not None:
+                with st.expander(f"Einschränkungen {METRIC_BY_ID[c.metric_id].code} "
+                                 f"({METRIC_BY_ID[c.metric_id].name})"):
+                    st.markdown(f"Bundesbank-Definition: {escape(c.ref.definition)}")
+                    for lim in c.limits:
+                        st.markdown(f"- {escape(lim)}")
+
+
+# ==========================================================================
+# 9. Würdigung und offene Fragen
+# ==========================================================================
+QUAL_COLS = ["Aussage", "Beleg (optional)", "Seite (optional)", "Status"]
+QUAL_STATUS = ["Notiz", "offene Frage", "fachlich geprüft"]
+
+
+def _on_qual_edit(editor_key: str, section: str) -> None:
+    case = get_case()
+    if case is None:
+        return
+    recs = apply_delta(case.qualitative.get(section, []), st.session_state.get(editor_key, {}), QUAL_COLS)
+    case.qualitative[section] = [r for r in recs if str(r.get("Aussage") or "").strip()]
+    bump_editor()
+
+
+def page_qual() -> None:
+    st.title("Würdigung und offene Fragen")
     case = _require_case()
     if case is None:
         return
-    st.caption("Je Bereich höchstens ein vorläufig benanntes Beispiel; weitere Plätze heißen „Kennzahl n“. Es werden keine "
-               "Kennzahlenwerte berechnet. Der Zeitvergleich zeigt ausschließlich extrahierte Rohwerte.")
-    for area in mx.AREAS:
-        with st.container(key=f"card_area_{area}"):
-            st.markdown(f"#### {area}")
-            left, right = st.columns([1, 1.3])
-            with left:
-                for m in mx.metrics_for_area(area):
-                    res = mx.evaluate(m, case, case.latest_year())
-                    tag = " <span class='ba-tile-sub'>(vorläufiger Beispielname)</span>" if m.is_example_name else ""
-                    st.markdown(f"**{escape(m.name)}**{tag}<br>"
-                                f"<span class='ba-placeholder'>{escape(res.status)}</span><br>"
-                                f"<span class='ba-tile-sub'>Erklärung: {escape(m.explanation)}</span>",
-                                unsafe_allow_html=True)
-            with right:
-                fids = mx.AREA_RAW_FIELDS[area]
-                st.markdown("**Zeitvergleich der zugehörigen Rohwerte**")
-                if case.values:
-                    raw_chart(case, fids, height=200, key=f"area_{area}")
-                    st.markdown(raw_table_html(case, fids), unsafe_allow_html=True)
-                else:
-                    st.markdown('<div class="ba-placeholder">Keine Rohwerte vorhanden.</div>', unsafe_allow_html=True)
-    with st.container(key="card_roi"):
-        st.markdown("#### ROI-Baum (Platzhalter)")
-        st.caption("Struktur und Teilgrößen sind noch nicht festgelegt; es werden keine Werte berechnet.")
-        st.graphviz_chart(mx.ROI_TREE_DOT, width="stretch")
+    st.write("Qualitative Eingaben werden von Menschen erfasst und erscheinen unverändert im Bericht. Die App erzeugt "
+             "hier keine Bewertung und keine Vorschläge. Ein Beleg ist optional, aber empfohlen.")
+    for sec, title in QUAL_SECTIONS:
+        with st.container(key=f"card_q_{sec}"):
+            st.markdown(f"#### {title}")
+            ekey = f"q_{sec}_{case.case_id}_{st.session_state.get('editor_rev', 0)}"
+            st.data_editor(pd.DataFrame(case.qualitative.get(sec, []), columns=QUAL_COLS), key=ekey,
+                           num_rows="dynamic", hide_index=True, width="stretch",
+                           column_config={"Aussage": st.column_config.TextColumn(width="large"),
+                                          "Status": st.column_config.SelectboxColumn(options=QUAL_STATUS)},
+                           on_change=_on_qual_edit, args=(ekey, sec))
 
 
-# --------------------------------------------------------------------------
-# 6. Bericht und Export
-# --------------------------------------------------------------------------
+# ==========================================================================
+# 10. Bericht und Export
+# ==========================================================================
 def page_export() -> None:
     st.title("Bericht und Export")
     case = _require_case()
     if case is None:
         return
+    res = get_result(case)
     with st.container(key="card_summary"):
-        st.markdown("#### Zusammenfassung des Analysefalls")
-        for line in summary_lines(case):
+        st.markdown("#### Zusammenfassung")
+        for line in summary_lines(case, res):
             st.markdown(f"- {escape(line)}")
-    with st.container(key="card_export_status"):
-        st.markdown("#### Datenstatus")
-        counts = case.status_counts()
-        st.markdown(" ".join(chip(s, f"{STATUS_SHORT[s]}: {n}") for s, n in counts.items()), unsafe_allow_html=True)
-        gaps = [v for v in case.values if v.status in (STATUS_MISSING, STATUS_UNCLEAR)]
-        if gaps:
-            st.dataframe(pd.DataFrame([{"Position": v.field_name, "Jahr": v.fiscal_year, "Status": STATUS_SHORT[v.status],
-                                        "Hinweis": v.note} for v in gaps]), hide_index=True, width="stretch")
-        manual = [v for v in case.values if v.status == STATUS_MANUAL]
-        st.caption(f"{len(manual)} manuell geänderte Werte. Automatisch übernommene Werte sind im Bericht als "
-                   "„nicht manuell geprüft“ gekennzeichnet; der Download ändert daran nichts.")
+        if res.open_reclass_count():
+            st.warning("Offene Entscheidungen: Der Export ist möglich und wird als **vorläufig** gekennzeichnet.")
     with st.container(key="card_download"):
-        st.markdown("#### PDF-Bericht")
-        pdf_bytes = build_pdf(case)  # lokal erzeugt, kein API-Aufruf
+        st.markdown("#### Downloads")
         company = (case.meta["company"].value or "Analyse").split("(")[0].strip().replace(" ", "_").replace("&", "und")
-        fname = f"Bilanzanalyse_{company}_{case.latest_year() or ''}{'_TEST' if case.mode == MODE_TEST else ''}.pdf"
-        st.download_button("PDF-Bericht herunterladen", data=pdf_bytes, file_name=fname, mime="application/pdf",
-                           type="primary", key="btn_pdf", icon=":material/download:", on_click="ignore")
+        base = f"Bilanzanalyse_{company}_{res.t or ''}" + ("_DEMO" if case.mode == MODE_DEMO else "")
+        pdf_key = (res.fingerprint, tuple(res.selected), case.industry_dataset, repr(case.qualitative))
+        if st.session_state.get("pdf_cache_key") != pdf_key:
+            st.session_state["pdf_cache_key"] = pdf_key
+            st.session_state["pdf_cache"] = build_pdf(case, res)
+        st.download_button("PDF-Bericht herunterladen", data=st.session_state["pdf_cache"], file_name=base + ".pdf",
+                           mime="application/pdf", type="primary", key="btn_pdf", icon=":material/download:",
+                           on_click="ignore")
+        st.download_button("Analysefall als JSON (ohne Schlüssel, ohne PDF-Inhalt)", data=export_case(case),
+                           file_name=base + ".json", mime="application/json", key="btn_json", on_click="ignore")
         csv = pd.DataFrame([v.to_dict() for v in case.values]).to_csv(index=False).encode("utf-8")
-        st.download_button("Rohdaten als CSV herunterladen", data=csv, file_name=fname.replace(".pdf", "_Rohdaten.csv"),
-                           mime="text/csv", key="btn_csv", on_click="ignore")
-        st.caption("Dieser Bericht ist ein Export der Anwendung, nicht die Seminararbeit.")
+        st.download_button("Rohdaten als CSV", data=csv, file_name=base + "_Rohdaten.csv", mime="text/csv",
+                           key="btn_csv", on_click="ignore")
+        st.caption("Der Bericht ist ein Analysevorschlag zur fachlichen Prüfung und enthält kein Kreditvotum.")

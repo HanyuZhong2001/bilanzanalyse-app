@@ -1,8 +1,9 @@
 """Datenmodell eines Analysefalls.
 
-Ein Analysefall (`AnalysisCase`) gehört genau zu einem hochgeladenen Dokument
-und genau zu einer Streamlit-Sitzung. Originalwerte und Korrekturen werden
-getrennt gespeichert; der wirksame Wert ergibt sich aus `effective_value`.
+Ein Analysefall (`AnalysisCase`) gehört zu genau einer Streamlit-Sitzung. Originalwerte
+und Korrekturen werden getrennt gespeichert; der wirksame Wert ergibt sich aus
+`effective_value`. Fachliche Entscheidungen über Umbuchungen (Erfolgsspaltung) und
+stille Reserven werden getrennt von numerischen Rohdatenkorrekturen geführt.
 """
 from __future__ import annotations
 
@@ -10,121 +11,83 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Optional
 
-# --------------------------------------------------------------------------
-# Feldkatalog: kleiner erster Umfang an Rohpositionen.
-# Die Beschreibung wird auch im Extraktionsprompt verwendet und muss
-# fachlich abgrenzen, welche Position gemeint ist (keine Gleichsetzung
-# unterschiedlicher Positionen).
-# --------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class FieldDef:
-    field_id: str
-    name: str
-    statement: str  # Bilanz / GuV / Kapitalflussrechnung
-    description: str
-
-
-FIELD_CATALOG: list[FieldDef] = [
-    FieldDef(
-        "bilanzsumme",
-        "Bilanzsumme",
-        "Bilanz",
-        "Summe der Aktiva bzw. Summe der Passiva der Konzernbilanz "
-        "(z. B. 'Aktiva insgesamt', 'Summe Aktiva', 'Bilanzsumme', 'Total assets').",
-    ),
-    FieldDef(
-        "eigenkapital",
-        "Eigenkapital",
-        "Bilanz",
-        "Gesamtes Konzern-Eigenkapital einschließlich nicht beherrschender Anteile, "
-        "wie in der Bilanz als Summe ausgewiesen ('Eigenkapital', 'Summe Eigenkapital', 'Total equity'). "
-        "Nicht: Eigenkapital nur der Aktionäre des Mutterunternehmens, falls eine Gesamtsumme existiert.",
-    ),
-    FieldDef(
-        "kurzfristige_vermoegenswerte",
-        "Kurzfristige Vermögenswerte",
-        "Bilanz",
-        "Summe der kurzfristigen Vermögenswerte laut Konzernbilanz ('Kurzfristige Vermögenswerte', 'Current assets').",
-    ),
-    FieldDef(
-        "kurzfristige_schulden",
-        "Kurzfristige Schulden",
-        "Bilanz",
-        "Summe der kurzfristigen Schulden/Verbindlichkeiten laut Konzernbilanz "
-        "('Kurzfristige Schulden', 'Kurzfristige Verbindlichkeiten', 'Current liabilities').",
-    ),
-    FieldDef(
-        "umsatzerloese",
-        "Umsatzerlöse",
-        "GuV",
-        "Umsatzerlöse laut Konzern-Gewinn- und Verlustrechnung ('Umsatzerlöse', 'Umsatz', 'Revenue', 'Sales').",
-    ),
-    FieldDef(
-        "operatives_ergebnis",
-        "Berichtetes operatives Ergebnis",
-        "GuV",
-        "Das in der Konzern-GuV selbst ausgewiesene operative Ergebnis "
-        "('Betriebliches Ergebnis (EBIT)', 'Operatives Ergebnis', 'EBIT', 'Operating profit'). "
-        "Nur verwenden, wenn die GuV genau eine solche Zeile eindeutig ausweist. "
-        "Nicht: bereinigtes EBIT aus dem Lagebericht, EBITDA, Ergebnis vor Steuern.",
-    ),
-    FieldDef(
-        "operativer_cashflow",
-        "Operativer Cashflow",
-        "Kapitalflussrechnung",
-        "Cashflow aus laufender Geschäftstätigkeit laut Konzernkapitalflussrechnung "
-        "('Cashflow aus laufender Geschäftstätigkeit', 'Mittelzufluss aus betrieblicher Tätigkeit', "
-        "'Cash flows from operating activities'). Nicht: Free Cashflow.",
-    ),
-]
-
-FIELD_BY_ID = {f.field_id: f for f in FIELD_CATALOG}
+from .fields import ALIASES, FIELD_BY_ID, FIELD_CATALOG, FieldDef  # noqa: F401  (Re-Export)
 
 # --------------------------------------------------------------------------
-# Status
+# Bearbeitungsstatus eines Rohwerts (Herkunft/Prüfstand, keine Bewertung)
 # --------------------------------------------------------------------------
 STATUS_AUTO = "auto"          # automatisch extrahiert, nicht manuell geprüft
 STATUS_MANUAL = "manuell"     # manuell geändert bzw. ergänzt
 STATUS_MISSING = "fehlt"      # nicht verfügbar
-STATUS_UNCLEAR = "unklar"     # extrahiert, aber technische Fundstelle/Zuordnung unsicher
+STATUS_UNCLEAR = "unklar"     # extrahiert, aber technische Fundstelle/Zuordnung/Einheit unsicher
+STATUS_DEMO = "hinterlegt"    # hinterlegte Beispieldaten (Demofall), nicht aus PDF extrahiert
 
 STATUS_LABELS = {
     STATUS_AUTO: "Automatisch extrahiert – nicht manuell geprüft",
+    STATUS_DEMO: "Hinterlegte Beispieldaten – nicht aus PDF extrahiert",
     STATUS_MANUAL: "Manuell geändert",
-    STATUS_MISSING: "Nicht verfügbar",
     STATUS_UNCLEAR: "Unklar – bitte prüfen",
+    STATUS_MISSING: "Nicht verfügbar",
 }
 STATUS_SHORT = {
     STATUS_AUTO: "automatisch",
+    STATUS_DEMO: "hinterlegt",
     STATUS_MANUAL: "manuell geändert",
-    STATUS_MISSING: "nicht verfügbar",
     STATUS_UNCLEAR: "unklar",
+    STATUS_MISSING: "nicht verfügbar",
 }
-STATUS_COLORS = {  # Bearbeitungs-/Verfügbarkeitsstatus, keine Bewertung
+STATUS_COLORS = {
     STATUS_AUTO: "#2f6fdf",
+    STATUS_DEMO: "#0f7c8c",
     STATUS_MANUAL: "#7a3fd1",
-    STATUS_MISSING: "#8a94a6",
     STATUS_UNCLEAR: "#d98c00",
+    STATUS_MISSING: "#8a94a6",
+}
+
+# --------------------------------------------------------------------------
+# Verfügbarkeit (fachliche Bedeutung eines fehlenden oder vorhandenen Werts)
+# --------------------------------------------------------------------------
+AV_VALUE = "wert"                  # Betrag vorhanden (auch nachgewiesene Null)
+AV_MISSING = "fehlt"               # nicht gefunden / nicht extrahiert – nicht 0
+AV_NOT_SEPARATE = "nicht_separat"  # in einer anderen Position enthalten
+AV_NOT_APPLICABLE = "nicht_anwendbar"  # Sachverhalt existiert nicht (z. B. keine Vorzugsaktien)
+AV_ASSUMPTION = "annahme"          # ausdrücklich gesetzte Annahme (mit Begründung)
+
+AVAILABILITY_LABELS = {
+    AV_VALUE: "Wert vorhanden",
+    AV_MISSING: "fehlt",
+    AV_NOT_SEPARATE: "nicht separat ausgewiesen",
+    AV_NOT_APPLICABLE: "nicht anwendbar",
+    AV_ASSUMPTION: "Annahme",
 }
 
 # Technische Fundstellenprüfung (ersetzt keine fachliche Prüfung)
-CHECK_FOUND = "Fundstelle im PDF-Text gefunden"
-CHECK_PARTIAL = "Zahl gefunden, Bezeichnung nicht"
+CHECK_ROW = "Betrag und Bezeichnung in derselben Textzeile gefunden"
+CHECK_FOUND = "Betrag und Bezeichnung auf der Seite gefunden (Zeile nicht bestätigt)"
+CHECK_PARTIAL = "Betrag gefunden, Bezeichnung nicht"
 CHECK_NOT_FOUND = "Fundstelle nicht gefunden"
 CHECK_NONE = "nicht geprüft"
 
 # Modus des Analysefalls
 MODE_AI = "ki"
+MODE_DEMO = "demo"
 MODE_TEST = "test"
-MODE_FRAME_ONLY = "nur_rahmen"  # PDF gelesen, aber keine Wertextraktion (z. B. ohne API-Zugang)
+MODE_FRAME_ONLY = "nur_rahmen"  # PDF gelesen, aber (noch) keine Wertextraktion
+MODE_IMPORT = "import"         # aus JSON-Datei geladen
 
 MODE_LABELS = {
     MODE_AI: "KI-Extraktion aus dem hochgeladenen PDF",
+    MODE_DEMO: "Demofall adidas 2024 – hinterlegte Beispieldaten (keine PDF-Extraktion)",
     MODE_TEST: "TESTDATENSATZ (simuliert, keine echten Unternehmenszahlen)",
     MODE_FRAME_ONLY: "Nur Berichtsrahmen erkannt – noch keine Werte extrahiert",
+    MODE_IMPORT: "Aus JSON-Datei geladener Analysefall",
 }
+
+# Status einer Umbuchung (Erfolgsspaltung)
+RC_PROPOSED = "vorgeschlagen"
+RC_ACCEPTED = "übernommen"
+RC_REJECTED = "verworfen"
+RC_STATUSES = [RC_PROPOSED, RC_ACCEPTED, RC_REJECTED]
 
 
 @dataclass
@@ -134,7 +97,7 @@ class MetaField:
     key: str
     label: str
     value: Optional[str] = None
-    source: str = "nicht erkannt"  # Heuristik / KI / manuell / Testdatensatz
+    source: str = "nicht erkannt"
     uncertain: bool = True
     note: str = ""
 
@@ -156,45 +119,133 @@ def empty_meta() -> dict[str, MetaField]:
 
 
 @dataclass
+class SourceDocument:
+    doc_id: str          # kurze ID
+    filename: str
+    doc_hash: Optional[str]
+    role: str            # "aktueller Bericht" / "Vorjahresbericht" / "hinterlegte Beispieldaten"
+    page_count: int = 0
+    fiscal_year: Optional[int] = None
+
+
+@dataclass
 class ExtractedValue:
     field_id: str
     fiscal_year: Optional[int]
+    stichtag: Optional[str] = None          # bei Bestandswerten, z. B. "31.12.2024"
     label_original: Optional[str] = None
-    value_original: Optional[float] = None
+    value_original: Optional[float] = None  # Zahl in Originaleinheit (aus der Druckdarstellung geparst)
     value_as_printed: Optional[str] = None
-    currency: Optional[str] = None
-    unit: Optional[str] = None
-    pdf_page: Optional[int] = None  # 1-basiert
+    currency: Optional[str] = None          # Originalwährung
+    unit: Optional[str] = None              # Originaleinheit (Mio., Tsd., Mrd., Einheiten, EUR je Aktie, Mio. Stück …)
+    pdf_page: Optional[int] = None          # 1-basiert
     printed_page: Optional[str] = None
     evidence: Optional[str] = None
-    source: str = ""  # z. B. "KI (claude-opus-5-5)" oder "Testdatensatz"
+    source: str = ""                        # z. B. "KI (claude-opus-5-5, Prompt extraction_v2)"
+    source_doc_id: Optional[str] = None
+    source_doc_hash: Optional[str] = None
+    source_filename: Optional[str] = None
     status: str = STATUS_AUTO
+    availability: str = AV_VALUE
+    contained_in: str = ""                  # bei "nicht separat": Sammelposition
+    restated: bool = False                  # als angepasst gekennzeichneter Vorjahreswert
     evidence_check: str = CHECK_NONE
-    note: str = ""  # Hinweis der Extraktion
+    note: str = ""
     corrected_value: Optional[float] = None
     correction_reason: str = ""
     corrected_at: Optional[str] = None
     status_before_correction: Optional[str] = None
+    availability_before_correction: Optional[str] = None
 
     @property
     def key(self) -> str:
         return f"{self.field_id}|{self.fiscal_year}"
 
     @property
+    def fdef(self) -> Optional[FieldDef]:
+        return FIELD_BY_ID.get(self.field_id)
+
+    @property
     def field_name(self) -> str:
-        f = FIELD_BY_ID.get(self.field_id)
+        f = self.fdef
         return f.name if f else self.field_id
 
     @property
     def effective_value(self) -> Optional[float]:
+        """Wirksamer Wert in Originaleinheit. None bei fehlend/nicht separat/nicht anwendbar."""
         if self.corrected_value is not None:
             return self.corrected_value
-        if self.status == STATUS_MISSING:
-            return None
-        return self.value_original
+        if self.availability in (AV_VALUE, AV_ASSUMPTION) and self.status != STATUS_MISSING:
+            return self.value_original
+        return None
+
+    @property
+    def is_proven_zero(self) -> bool:
+        return self.effective_value == 0 and self.availability == AV_VALUE and bool(self.evidence or self.pdf_page
+                                                                                       or self.source)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass
+class Reclassification:
+    """Eintrag im Umbuchungsregister der Erfolgsspaltung (A/B/C/D).
+
+    `amount` ist der vorzeichenbehaftete Ergebnisbeitrag (+ Ertrag, − Aufwand). Ist `field_id`
+    gesetzt, wird der Betrag bei jeder Berechnung aus dem wirksamen Rohwert nach `rule`
+    abgeleitet; Rohdatenkorrekturen wirken so automatisch, ohne die Entscheidung zu ändern.
+    """
+
+    rid: str
+    year: int
+    issue: str                      # Sachverhalt
+    from_pot: str = "A"
+    to_pot: str = "C"
+    pl_area: str = "ertrag"         # ertrag / aufwand (im Aufwand saldiert) / finanz
+    amount: Optional[float] = None  # manuell erfasster Ergebnisbeitrag (Mio.)
+    field_id: Optional[str] = None
+    rule: str = ""                  # Regel-ID des Methodenprofils
+    evidence: str = ""
+    reason: str = ""
+    status: str = RC_PROPOSED
+    overlap_group: str = ""
+    origin: str = "manuell"         # Standardregel / manuell / Beispielzuordnung Demofall / KI-Vorschlag
+    ambiguous: bool = False
+    decided_at: Optional[str] = None
+    decision_note: str = ""
+
+    @property
+    def method_deviation(self) -> bool:
+        return self.from_pot != "A" or self.to_pot not in ("C", "D")
+
+
+@dataclass
+class HiddenReserve:
+    """Ausdrücklich eingegebene stille Reserve (+) bzw. Last (−) auf Finanzverbindlichkeiten (O-4)."""
+
+    rid: str
+    year: int
+    label: str
+    book_value: Optional[float] = None
+    fair_value: Optional[float] = None
+    maturity: str = "langfristig"   # langfristig / kurzfristig
+    evidence: str = ""
+    active: bool = False            # nur aktive Einträge werden angesetzt (Nutzerentscheidung)
+    note: str = ""
+
+    @property
+    def amount(self) -> Optional[float]:
+        if self.book_value is None or self.fair_value is None:
+            return None
+        return self.book_value - self.fair_value
+
+
+QUAL_SECTIONS = [
+    ("bilanzpolitik", "Bilanzpolitik und auffällige Sachverhalte"),
+    ("esg", "Wesentliche ESG-Aspekte"),
+    ("wuerdigung", "Zusammenfassende Würdigung und offene Fachfragen"),
+]
 
 
 @dataclass
@@ -208,15 +259,24 @@ class AnalysisCase:
     printed_page_offset: Optional[int] = None
     meta: dict[str, MetaField] = field(default_factory=empty_meta)
     values: list[ExtractedValue] = field(default_factory=list)
-    selected_pages: list[int] = field(default_factory=list)  # 1-basiert
+    documents: list[SourceDocument] = field(default_factory=list)
+    selected_pages: list[int] = field(default_factory=list)  # 1-basiert, Haupttabellen
+    note_pages: list[int] = field(default_factory=list)      # 1-basiert, Anhangstellen
     page_selection_info: list[dict] = field(default_factory=list)
     messages: list[tuple[str, str]] = field(default_factory=list)  # (level, text)
     extraction_runs: int = 0
+    extraction_log: list[dict] = field(default_factory=list)
     model_used: Optional[str] = None
     usage: dict = field(default_factory=dict)
+    method_profile_id: str = "formelblatt-2026-12-10"
+    reclassifications: list[Reclassification] = field(default_factory=list)
+    hidden_reserves: list[HiddenReserve] = field(default_factory=list)
+    industry_dataset: Optional[str] = None
+    selected_metrics: list[str] = field(default_factory=list)  # leer = Kernumfang
+    qualitative: dict[str, list[dict]] = field(default_factory=dict)
     prep_notes: str = ""
-    planned_adjustments: list[dict] = field(default_factory=list)
     change_log: list[dict] = field(default_factory=list)
+    demo_info: dict = field(default_factory=dict)
 
     # ---- Abfragen -------------------------------------------------------
     def years(self) -> list[int]:
@@ -230,10 +290,17 @@ class AnalysisCase:
 
     def latest_year(self) -> Optional[int]:
         fy = self.meta.get("fiscal_year")
-        if fy and fy.value and str(fy.value).isdigit():
+        if fy and fy.value and str(fy.value).strip().isdigit():
             return int(fy.value)
         ys = self.years()
         return ys[-1] if ys else None
+
+    def analysis_years(self) -> list[int]:
+        """Geschäftsjahr t und Vorjahr t−1 (Zeitvergleich laut Formelblatt)."""
+        t = self.latest_year()
+        if t is None:
+            return []
+        return [y for y in (t - 1, t) if y in self.years() or y == t]
 
     def status_counts(self) -> dict[str, int]:
         counts = {s: 0 for s in STATUS_LABELS}
@@ -241,7 +308,13 @@ class AnalysisCase:
             counts[v.status] = counts.get(v.status, 0) + 1
         return counts
 
+    def base_currency(self) -> Optional[str]:
+        return self.meta["currency"].value
+
     def unit_label(self) -> str:
-        cur = self.meta["currency"].value or "?"
-        unit = self.meta["unit"].value or "?"
-        return f"{unit} {cur}".strip()
+        cur = self.base_currency() or "?"
+        return f"Mio. {cur}"
+
+    @property
+    def is_demo(self) -> bool:
+        return self.mode == MODE_DEMO
