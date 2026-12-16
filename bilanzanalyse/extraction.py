@@ -1,15 +1,14 @@
-"""KI-Extraktion über die offizielle Anthropic API (serverseitig), mehrstufig.
+"""KI-Extraktion (mehrstufig) über den konfigurierten Provider (`llm_providers`: GWDG SAIA oder optional Anthropic).
 
 Stufen (je Dokument):
 1. Haupttabellen: Konzernbilanz, Konzern-GuV, Kapitalflussrechnung (Seiten aus `report_frame.select_pages`).
 2. Anhang: gezielt gesuchte Anhangseiten (Suchbegriffe je Feld, begrenzte Seitenzahl) für Anhangfelder
    und in Stufe 1 offen gebliebene Felder.
 
-Je Aufruf wird ein Cache-Schlüssel aus Dokument-Hash, Prompt-/Schemaversion, Modell, Effort, Seiten und
-Feldliste gebildet. Gleiche Anfragen werden nicht erneut gesendet (auch nicht bei Navigation).
+Je Aufruf wird ein Cache-Schlüssel aus Dokument-Hash, Prompt-/Schema-/Formatversion, Provider, Basis-URL,
+Modell, Modellparametern, Seiten und Feldliste gebildet. Gleiche Anfragen werden nicht erneut gesendet (auch nicht bei Navigation).
 
-Native Citations und strukturierte Ausgabe sind nicht kombinierbar. Das Modell gibt Seite und Beleg
-selbst aus; `evidence_check` prüft diese Angaben technisch gegen den PDF-Text. Diese Prüfung ist keine
+Das Modell gibt Seite und Beleg selbst aus (keine nativen Citations); `evidence_check` prüft diese Angaben technisch gegen den PDF-Text. Diese Prüfung ist keine
 fachliche Bestätigung. Diese Datei enthält keine Kennzahlenberechnung und erhält keine Referenzwerte.
 """
 from __future__ import annotations
@@ -24,6 +23,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 from . import config
+from .llm_providers import FORMAT_PROMPT_VERSION, ProviderError, ProviderIdentity, get_provider
 from .fields import FIELD_BY_ID, KIND_COUNT, KIND_PER_SHARE, KIND_STOCK, STAGE_MAIN, STAGE_NOTES, FieldDef, \
     extraction_fields, fields_for_stage
 from .models import (
@@ -100,8 +100,7 @@ class ExtractionOut(BaseModel):
     warnings: list[str]
 
 
-class ExtractionError(Exception):
-    """Verständliche Fehlermeldung für die Oberfläche."""
+ExtractionError = ProviderError  # verständliche Fehlermeldung für die Oberfläche (ohne Schlüssel)
 
 
 @dataclass
@@ -145,68 +144,24 @@ def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef
     return head + "\n\n".join(blocks), used
 
 
-def cache_key(doc_hash: str, stage: str, pages: list[int], field_ids: list[str], model: str, effort: str) -> str:
-    payload = json.dumps([doc_hash, PROMPT_VERSION, SCHEMA_VERSION, model, effort, stage, pages, sorted(field_ids)])
+def cache_key(doc_hash: str, stage: str, pages: list[int], field_ids: list[str], ident: ProviderIdentity) -> str:
+    payload = json.dumps([doc_hash, PROMPT_VERSION, SCHEMA_VERSION, FORMAT_PROMPT_VERSION, ident.provider,
+                          ident.base_url, ident.model, ident.params, stage, pages, sorted(field_ids)])
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def call_model(user_content: str, client=None, model: Optional[str] = None) -> tuple[ExtractionOut, dict]:
-    """Genau ein API-Aufruf. Wirft ExtractionError mit verständlicher Meldung."""
-    import anthropic
+def call_model(user_content: str, client=None, provider=None) -> tuple[ExtractionOut, dict]:
+    """Ein Extraktionsaufruf über den konfigurierten Provider (SAIA: plus höchstens ein Formatreparaturversuch).
 
-    model = model or config.model_id()
-    if client is None:
-        key = config.api_key()
-        if not key:
-            raise ExtractionError("Kein API-Schlüssel konfiguriert (ANTHROPIC_API_KEY).")
-        client = anthropic.Anthropic(api_key=key, timeout=300.0, max_retries=2)
-
-    kwargs = dict(
-        model=model,
-        max_tokens=16000,
-        system=system_prompt(),
-        messages=[{"role": "user", "content": user_content}],
-        output_format=ExtractionOut,
-        output_config={"effort": config.effort()},
-    )
-    try:
-        if model in config.FALLBACK_CAPABLE_MODELS:
-            response = client.beta.messages.parse(
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
-            )
-        else:
-            response = client.messages.parse(**kwargs)
-    except anthropic.AuthenticationError as exc:
-        raise ExtractionError("Der API-Schlüssel wurde abgelehnt (Authentifizierung fehlgeschlagen).") from exc
-    except anthropic.PermissionDeniedError as exc:
-        raise ExtractionError("Der API-Zugang hat keine Berechtigung für dieses Modell bzw. diese Funktion.") from exc
-    except anthropic.NotFoundError as exc:
-        raise ExtractionError(f"Modell '{model}' nicht gefunden. Bitte ANTHROPIC_MODEL prüfen.") from exc
-    except anthropic.RateLimitError as exc:
-        raise ExtractionError("Rate-Limit bzw. Kontingent erreicht. Bitte später erneut versuchen.") from exc
-    except anthropic.BadRequestError as exc:
-        raise ExtractionError(f"Die API hat die Anfrage abgelehnt: {getattr(exc, 'message', exc)}") from exc
-    except anthropic.APIStatusError as exc:
-        raise ExtractionError(f"API-Fehler (HTTP {exc.status_code}). Bitte später erneut versuchen.") from exc
-    except anthropic.APIConnectionError as exc:
-        raise ExtractionError("Keine Verbindung zur API. Netzwerk prüfen.") from exc
-
-    stop = getattr(response, "stop_reason", None)
-    if stop == "refusal":
-        raise ExtractionError("Die Anfrage wurde vom Modell abgelehnt (stop_reason=refusal).")
-    if stop == "max_tokens":
-        raise ExtractionError("Die Antwort wurde wegen der Längenbegrenzung abgeschnitten.")
-    parsed = getattr(response, "parsed_output", None)
-    if parsed is None:
-        raise ExtractionError("Die API-Antwort enthielt kein gültiges strukturiertes Ergebnis.")
-    usage = getattr(response, "usage", None)
-    info = {
-        "model": getattr(response, "model", model),
-        "input_tokens": getattr(usage, "input_tokens", None),
-        "output_tokens": getattr(usage, "output_tokens", None),
-        "prompt_version": PROMPT_VERSION,
-        "schema_version": SCHEMA_VERSION,
-    }
+    Wirft ExtractionError mit verständlicher Meldung; ungültige oder abgeschnittene Antworten werden nie übernommen.
+    """
+    prov = provider or get_provider(client)
+    parsed, info = prov.generate_structured(system_prompt(), user_content, ExtractionOut)
+    info = dict(info)
+    info["prompt_version"] = PROMPT_VERSION
+    info["schema_version"] = SCHEMA_VERSION
+    if info.get("provider") == config.PROVIDER_SAIA:
+        info["format_version"] = FORMAT_PROMPT_VERSION
     return parsed, info
 
 
@@ -287,7 +242,8 @@ def evidence_check(doc: PdfDocument, item: ItemOut, sent_pages: list[int]) -> st
 def result_to_values(doc: PdfDocument, src: SourceDocument, result: ExtractionOut, info: dict,
                      sent_pages: list[int], convention: str, case_unit: Optional[str],
                      case_cur: Optional[str]) -> tuple[list[ExtractedValue], list[str]]:
-    source = f"KI ({info.get('model')}, Prompt {info.get('prompt_version')})"
+    source = (f"KI ({info.get('provider', '')} {info.get('model')}, Prompt {info.get('prompt_version')}"
+              + (" + Formatreparatur" if info.get("format_repair") else "") + ")")
     values: list[ExtractedValue] = []
     warnings: list[str] = []
     seen: set[str] = set()
@@ -346,7 +302,8 @@ def unit_count(text: str) -> str:
 
 
 def apply_meta(case: AnalysisCase, result: ExtractionOut, info: dict) -> None:
-    source = f"KI ({info.get('model')}, Prompt {info.get('prompt_version')})"
+    source = (f"KI ({info.get('provider', '')} {info.get('model')}, Prompt {info.get('prompt_version')}"
+              + (" + Formatreparatur" if info.get("format_repair") else "") + ")")
     m = result.meta
     pairs = {
         "company": m.company, "statement_type": m.statement_type, "standard": m.standard,

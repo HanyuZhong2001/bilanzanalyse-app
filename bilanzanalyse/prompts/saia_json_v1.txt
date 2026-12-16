@@ -1,0 +1,41 @@
+Ausgabeformat (saia_json_v1)
+Antworte ausschließlich mit genau einem JSON-Objekt. Kein Text davor oder danach, kein Markdown, keine Codezäune, keine Kommentare. Das Objekt hat exakt diese Struktur (alle Schlüssel sind Pflicht):
+
+{
+  "meta": {
+    "company": {"value": "Name oder null", "confident": true},
+    "statement_type": {"value": "Konzernabschluss oder Einzelabschluss oder null", "confident": true},
+    "standard": {"value": "IFRS oder HGB oder null", "confident": true},
+    "fiscal_year": 2024,
+    "comparison_years": [2023],
+    "currency": {"value": "EUR oder null", "confident": true},
+    "unit": {"value": "Mio. oder Tsd. oder Einheiten oder null", "confident": true},
+    "pl_method": {"value": "Umsatzkostenverfahren oder Gesamtkostenverfahren oder null", "confident": false}
+  },
+  "items": [
+    {
+      "field_id": "eine field_id aus der Liste der gesuchten Positionen",
+      "fiscal_year": 2024,
+      "availability": "wert",
+      "label_original": "Zeilenbezeichnung wie im Text",
+      "value_as_printed": "Betrag exakt wie im Text, z. B. 1.234 oder (56)",
+      "unit_as_printed": "z. B. in Mio. €",
+      "contained_in": "",
+      "restated": false,
+      "pdf_page": 12,
+      "evidence": "wörtlicher Ausschnitt der Tabellenzeile",
+      "note": ""
+    }
+  ],
+  "not_found": [{"field_id": "eine field_id", "reason": "kurze Begründung"}],
+  "warnings": []
+}
+
+Formatregeln
+- Die Beispielwerte oben zeigen nur Datentypen; übernimm keine davon als Ergebnis.
+- field_id nur aus der Liste „Gesuchte Positionen“ der Anfrage, exakt so geschrieben. Positionen außerhalb der Liste lässt du weg.
+- availability ist genau einer der Werte "wert", "nicht_separat", "nicht_anwendbar".
+- fiscal_year und pdf_page sind ganze Zahlen ohne Anführungszeichen; restated und confident sind true oder false.
+- Leere Textangaben als "" (leerer String), nicht weglassen. value ist null, wenn die Angabe nicht erkennbar ist.
+- Bei "nicht_separat" und "nicht_anwendbar": value_as_printed = "", pdf_page = Seite der Belegstelle.
+- Jede Kombination aus field_id und fiscal_year höchstens einmal.

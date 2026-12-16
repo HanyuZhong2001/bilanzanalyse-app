@@ -65,3 +65,22 @@ Fachliche Grundlage: `docs/fachlich/Formelblatt.md` (Stand 10.12.2026), Entschei
 - UKV: Betriebsaufwand als Restgröße (Betriebsleistung − Betriebsergebnis); Materialaufwand wird nie aus Umsatzkosten abgeleitet. Fehlt Materialaufwand nach Kostenarten, zeigt der ROI-Baum die Funktionskosten mit Restgröße.
 - Branchen-E1 nur aus Aggregaten desselben Berichtskreises; Branchenabstand rein rechnerisch, keine Ampel.
 - Vorjahresbericht überschreibt keine Vorjahreswerte des aktuellen Berichts; Abweichungen werden als mögliches Restatement gemeldet.
+
+## SAIA-Anbindung und Nachvollziehbarkeit (P-0003, 2026-12-16)
+
+### Confirmed durch Hannas Auftrag P-0003
+- KI-Extraktion über GWDG SAIA / Chat AI (OpenAI-kompatibel) mit den App-Variablen `LLM_PROVIDER`, `SAIA_BASE_URL`, `SAIA_MODEL`, `GWDG_API_KEY`. Anthropic bleibt optional; kein automatischer kostenpflichtiger Wechsel.
+- Extrahierte Werte werden weiterhin automatisch übernommen und als „nicht manuell geprüft“ gekennzeichnet.
+
+### Proposed (technisch, vom Team zu bestätigen)
+- Vorläufiges Modell `qwen3.6-35b-a3b` (Vorgabe aus P-0003; laut GWDG-Modellübersicht 262K Kontext, Ausgabe nur Text). Alternative `qwen3-30b-a3b-instruct-2507` (256K, „non-thinking“). Ein Qualitätsvergleich wurde nicht durchgeführt (OP-T02).
+- `response_format` wird standardmäßig nicht gesendet, weil die SAIA-Dokumentation es nicht beschreibt. JSON-Vorgabe per Prompt (`saia_json_v1`), lokale Schema-Validierung, höchstens ein Formatreparaturversuch. Temperatur 0 (wie im Chat-Beispiel der GWDG-Doku), max. 16000 Antwort-Token, Zeitlimit 300 s, höchstens 2 Wiederholungen bei 429/5xx; Zeitüberschreitungen bei der Generierung werden nicht wiederholt.
+
+### Offene Punkte mit IDs
+Die offenen fachlichen Punkte tragen jetzt feste IDs. Sie sind in `bilanzanalyse/definitions.py` (`OPEN_POINTS`) geführt und erscheinen in den Kennzahlen-Expandern, im PDF-Bericht und in der Teamdatei. Die Tabelle „Konflikte zwischen Quellen“ oben entspricht OP-F02 bis OP-F09. Neu bzw. präzisiert:
+- OP-F02: F2-Zähler. Q&A Nr. 22c (Wertpapiere des UV nicht im 2. Liquiditätsgrad) widerspricht dem monetären UV des Formelblatts (enthält kurzfristige Finanzanlagen).
+- OP-F04: F4. Neben Q&A Nr. 12 regelt auch Q&A Nr. 6 (2016) die Durchschnittsbildung: Ø nur im aktuellen Jahr.
+- OP-F05: IFRS 5. Das Formelblatt (Abschn. 2) nennt die Position nicht; die App folgt Q&A Nr. 5 als Arbeitsregel.
+- OP-F06: Formelblatt Abschn. 0 („besser/schlechter“) gegenüber neutralem Abstand (P-0002, CLAUDE.md).
+- OP-F10: Plausibilitätswarnungen mit Schwellen (Formelblatt Abschn. 7 Nr. 7) sind nicht umgesetzt.
+- OP-F01: Freigabe der Formelblatt-Abschnitte 2–7.

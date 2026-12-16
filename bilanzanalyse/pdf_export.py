@@ -36,7 +36,9 @@ from .models import (
     STATUS_UNCLEAR,
     AnalysisCase,
 )
+from .definitions import OPEN_POINTS
 from .summary import summary_lines
+from .trace import build_trace
 
 BLUE = colors.HexColor("#1f3fbf")
 LIGHT = colors.HexColor("#eef2fb")
@@ -187,8 +189,12 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
         ap(_p(f"Geprüfte Abschnitte: Haupttabellen PDF-Seiten {', '.join(map(str, case.selected_pages)) or '–'}; "
               f"Anhang PDF-Seiten {', '.join(map(str, case.note_pages)) or '–'} (Auswahl per Textsuche über alle Seiten)."))
     if case.extraction_log:
-        ap(_p(f"Extraktion: {len(case.extraction_log)} Stufenläufe, Prompt "
-              f"{(case.extraction_log[0].get('info') or {}).get('prompt_version', '–')}, Modell {case.model_used or '–'}."))
+        info0 = case.extraction_log[0].get("info") or {}
+        ap(_p(f"Extraktion: {len(case.extraction_log)} Stufenläufe, Provider {info0.get('provider', '–')}"
+              f" ({info0.get('base_url', '–')}), Modell {case.model_used or '–'}, Prompt "
+              f"{info0.get('prompt_version', '–')}" + (f", Format {info0['format_version']}" if info0.get(
+                  "format_version") else "") + ". Extrahierte Werte wurden automatisch übernommen und sind nicht "
+              "manuell geprüft, sofern nicht als korrigiert gekennzeichnet."))
 
     # ---------------- 2 Zusammenfassung ----------------
     ap(_p("2. Beschreibende Zusammenfassung (regelbasiert)", "h2"))
@@ -290,7 +296,19 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
                            + r.warnings if x)
             rows.append([str(y), metric_value(r), ops, lim or "–"])
         ap(_table(rows, [1.2 * cm, 3 * cm, W - 10.2 * cm, 6 * cm]))
-    ap(_p(f"Formelversion {res.profile.formula_version}, Profil {res.profile.profile_id}."))
+        tv = build_trace(case, res, mid)
+        ap(_p(f"Definitionsquelle: {tv.header['Definitionsquelle']}. Status: {tv.header['Bestätigungsstatus']}."))
+        if tv.terms:
+            trows = [["Abgeleitete Größe", "Definition (Formelblatt bzw. Arbeitsregel)", *ycols, "Status"]]
+            for tt in tv.terms:
+                trows.append([tt.term.name, tt.term.formula, *[tt.values.get(y, "") for y in years], tt.term.status])
+            ap(_table(trows, [3.6 * cm, W - 3.6 * cm - 2.2 * cm * len(years) - 3.6 * cm] + [2.2 * cm] * len(years)
+                      + [3.6 * cm]))
+        if tv.open_points:
+            ap(_p("Offene fachliche Fragen: " + "; ".join(f"{o.point_id} {o.title}" for o in tv.open_points)
+                  + " (siehe Abschnitt 12)."))
+    ap(_p(f"Formelversion {res.profile.formula_version}, Profil {res.profile.profile_id}. Rohwerte mit Quelle und Beleg "
+          "stehen in Abschnitt 9."))
 
     # ---------------- 6 ROI ----------------
     ap(CondPageBreak(6 * cm))
@@ -419,6 +437,11 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     ap(_p("App-Arbeitsregeln (proposed, siehe docs/decisions.md): Restgrößen bei Abweichungen über ±2; IFRS-5-Vermögen "
           "im UV, nicht im monetären UV der F2; fehlendes Minderheitenergebnis = 0 als Annahme; Dividendenersatz "
           "kaufmännisch gerundet; nur Umbuchungen mit Status „übernommen“ wirken."))
+    ap(_p("Offene fachliche Fragen (Stand des Methodenprofils)", "h3"))
+    rows = [["ID", "Frage", "Derzeitiges Vorgehen der App", "Fundstellen"]]
+    for op in OPEN_POINTS.values():
+        rows.append([op.point_id, op.title, op.summary, op.sources])
+    ap(_table(rows, [1.4 * cm, 3.6 * cm, W - 10 * cm, 5 * cm]))
     ap(_p("Nicht umgesetzt (nur Katalog): " + ", ".join(f"{c} {n}" for c, n, _ in PLANNED) + "."))
     ap(_p("Nicht Bestandteil: Kreditscore, Kreditvotum, HGB-Analyse, Währungsumrechnung, automatische Branchenzuordnung."))
 

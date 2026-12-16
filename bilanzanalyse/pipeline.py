@@ -24,6 +24,7 @@ from .extraction import (
     result_to_values,
     select_note_pages,
 )
+from .llm_providers import get_provider
 from .fields import STAGE_MAIN, STAGE_NOTES, fields_for_stage
 from .models import AV_MISSING, MODE_AI, MODE_FRAME_ONLY, AnalysisCase, SourceDocument
 from .numbers import detect_decimal_convention
@@ -81,8 +82,11 @@ def can_extract(case: AnalysisCase) -> tuple[bool, Optional[str]]:
 
 def _run_stage(doc: PdfDocument, src: SourceDocument, stage: str, pages: list[int], fields, client, cache: dict,
                log: list[dict]) -> tuple[Optional[ExtractionOut], dict, Optional[str]]:
-    model, effort = config.model_id(), config.effort()
-    key = cache_key(doc.doc_hash, stage, pages, [f.field_id for f in fields], model, effort)
+    try:
+        provider = get_provider(client)
+    except ExtractionError as exc:
+        return None, {}, str(exc)
+    key = cache_key(doc.doc_hash, stage, pages, [f.field_id for f in fields], provider.identity())
     run = StageRun(stage, src.role, pages, [f.field_id for f in fields], key[:16])
     if key in cache:
         result_json, info = cache[key]
@@ -92,7 +96,7 @@ def _run_stage(doc: PdfDocument, src: SourceDocument, stage: str, pages: list[in
     content, chars = build_user_content(doc, pages, fields, stage)
     run.chars = chars
     try:
-        result, info = call_model(content, client=client)
+        result, info = call_model(content, provider=provider)
     except ExtractionError as exc:
         run.error = str(exc)
         log.append(run.__dict__)
@@ -110,9 +114,10 @@ def run_ai_extraction(case: AnalysisCase, doc: PdfDocument, client=None, cache: 
     if not ok:
         case.messages.append(("error", msg))
         return False
-    if client is None and not config.api_key():
-        case.messages.append(("error", "KI-Extraktion nicht möglich: ANTHROPIC_API_KEY ist nicht konfiguriert. "
-                                       "Es werden keine Beispieldaten eingesetzt."))
+    problem = config.config_problem() if client is None else None
+    if problem:
+        case.messages.append(("error", f"KI-Extraktion nicht möglich. {problem} Es werden keine Beispieldaten "
+                                       "eingesetzt."))
         return False
     cache = cache if cache is not None else {}
     src = next((d for d in case.documents if d.role == ROLE_CURRENT), None) or SourceDocument(

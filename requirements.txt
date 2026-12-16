@@ -8,3 +8,4 @@ reportlab>=5.1,<6
 pandas>=2.2
 altair>=5
 pydantic>=2.7,<3
+requests>=2.31,<3        # HTTP-Client für die GWDG-SAIA-API (bereits als Streamlit-Abhängigkeit installiert)

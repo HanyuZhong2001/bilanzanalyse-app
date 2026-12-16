@@ -137,12 +137,37 @@ def _start_analysis(data: bytes, filename: str, prev: Optional[tuple[bytes, str]
     if not ok:
         case.messages.append(("warning", msg))
         return
-    if not config.api_key():
-        case.messages.append(("warning", "Berichtsrahmen erkannt, aber keine Werte extrahiert: Für die KI-Extraktion "
-                                         "fehlt ANTHROPIC_API_KEY. Es werden keine Beispieldaten eingesetzt."))
+    problem = config.config_problem()
+    if problem:
+        case.messages.append(("warning", f"Berichtsrahmen erkannt, aber keine Werte extrahiert. {problem} "
+                                         "Es werden keine Beispieldaten eingesetzt."))
         return
-    with st.spinner(f"KI-Extraktion läuft (Haupttabellen, dann Anhang; Modell {config.model_id()}) …"):
+    with st.spinner(f"KI-Extraktion läuft (Haupttabellen, dann Anhang; {config.provider_label()}, Modell "
+                    f"{config.active_model()}) – das kann einige Minuten dauern …"):
         run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=prev_doc)
+
+
+def _api_diagnosis() -> None:
+    """Manuell startbare Verbindungsdiagnose (keine PDF-Inhalte, kein Schlüssel in der Anzeige)."""
+    with st.expander("API-Verbindung prüfen (GWDG SAIA)", icon=":material/network_check:"):
+        st.caption("Prüft nur auf Klick: 1. Konfiguration, 2. Modellliste und gewähltes Modell, 3. kurzer "
+                   "Generierungsaufruf, 4. JSON-Testantwort. Es werden keine Berichtsinhalte gesendet; je Prüfung "
+                   "höchstens drei kleine Anfragen (zählen zum SAIA-Kontingent).")
+        if st.button("API-Verbindung prüfen", key="btn_diag"):
+            from ..llm_providers import diagnose
+
+            with st.spinner("Verbindung wird geprüft …"):
+                st.session_state["diag_result"] = [s.__dict__ for s in diagnose()]
+        icons = {"ok": ":material/check_circle:", "fehler": ":material/error:", "übersprungen": ":material/skip_next:",
+                 "hinweis": ":material/info:"}
+        for step in st.session_state.get("diag_result", []):
+            text = f"**{step['title']}** – {step['state']}: {step['detail']}"
+            if step["state"] == "ok":
+                st.success(text, icon=icons["ok"])
+            elif step["state"] == "fehler":
+                st.error(text, icon=icons["fehler"])
+            else:
+                st.info(text, icon=icons.get(step["state"]))
 
 
 def page_report() -> None:
@@ -184,14 +209,18 @@ def page_report() -> None:
     if case is None or case.mode != MODE_DEMO or st.session_state.get("show_upload"):
         with st.container(key="card_upload"):
             st.markdown("#### Geschäftsbericht hochladen")
-            if api["api_key_set"]:
-                st.success(f"KI-Extraktion konfiguriert. Modell `{api['model']}` · Effort `{api['effort']}`.")
+            problem = config.config_problem()
+            if not problem:
+                st.success(f"KI-Extraktion konfiguriert: {api['provider_label']} · Modell `{api['model']}`"
+                           + (f" · `{api['base_url']}`" if api["provider"] == config.PROVIDER_SAIA else
+                              f" · Effort `{api['effort']}`") + ". Die Extraktionsqualität dieses Modells ist "
+                           "noch nicht validiert – Werte bitte stichprobenartig prüfen.")
             else:
-                st.warning("KI-Extraktion nicht konfiguriert (**ANTHROPIC_API_KEY** fehlt). PDF lesen, Rahmen erkennen, "
-                           "manuelle Eingabe, Demofall und Export funktionieren trotzdem. Schlüssel nur in "
-                           "`.streamlit/secrets.toml` bzw. den Secrets der Streamlit Community Cloud hinterlegen.")
-            st.caption("Datenschutz: Bei der KI-Extraktion wird nur der Text automatisch ausgewählter Abschluss- und "
-                       "Anhangseiten an Anthropic (Claude API) übertragen, nicht das ganze PDF.")
+                st.warning(f"{problem} PDF lesen, Rahmen erkennen, manuelle Eingabe, Demofall und Export funktionieren "
+                           "trotzdem. Schlüssel nur in `.streamlit/secrets.toml` bzw. den Secrets der Streamlit "
+                           "Community Cloud hinterlegen.")
+            st.caption(config.data_flow_text())
+            _api_diagnosis()
             uploaded = st.file_uploader("Geschäftsbericht (PDF, textbasiert)", type=["pdf"], key="pdf_upload")
             prev = st.file_uploader("Optional: Vorjahresbericht (PDF) – für Bestände 31.12. t−2 (z. B. F4-Durchschnitt "
                                     "des Vorjahres)", type=["pdf"], key="pdf_prev")
@@ -221,7 +250,7 @@ def page_report() -> None:
                     unsafe_allow_html=True)
         show_messages(case)
         doc = get_doc()
-        if case.mode == MODE_FRAME_ONLY and doc is not None and config.api_key() and can_extract(case)[0]:
+        if case.mode == MODE_FRAME_ONLY and doc is not None and not config.config_problem() and can_extract(case)[0]:
             if st.button("KI-Extraktion für dieses Dokument starten", key="btn_extract_now"):
                 with st.spinner("KI-Extraktion läuft …"):
                     run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=get_prev_doc())
@@ -723,30 +752,71 @@ def page_metrics() -> None:
                                 legend=alt.Legend(orient="bottom")),
                 tooltip=["Kennzahl", "Jahr", alt.Tooltip("Wert in %:Q", format=".2f")]).properties(height=240),
                 width="stretch")
+    st.caption("Je Kennzahl aufklappbar: Kennzahl → abgeleitete Größe → Rohwert → Beleg, mit Definitionsquelle und "
+               "Bestätigungsstatus. Technisch umgesetzt heißt nicht fachlich freigegeben.")
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
-        with st.expander(f"{md.code} {md.name} – Formel, Eingänge, Einschränkungen"):
-            st.markdown(f"**Formel:** {escape(md.formula)}  \n**Basis:** {escape(md.basis)} · **Hypothese:** "
-                        f"{md.hypothesis} · **Quelle:** {escape(md.source)}  \n{escape(md.explanation)}")
-            for y in res.years:
-                r = res.metric(mid, y)
-                st.markdown(f"**{y}: {metric_value(r)}**" + (f" · Variante: {escape(r.variant)}" if r.variant else ""))
-                if not r.available:
-                    st.warning(r.reason)
-                if r.interpretation_note:
-                    st.warning(r.interpretation_note)
-                for w in r.warnings:
-                    st.caption(f"Einschränkung: {w}")
-                st.dataframe(pd.DataFrame([{
-                    "Eingang": o.label,
-                    "Wert": "fehlt" if o.value is None else amount(o.value, 0 if abs(o.value) >= 100 else 3),
-                    "Herkunft": o.source, "Hinweis": o.note} for o in r.operands]), hide_index=True, width="stretch")
-                st.caption(f"Formelversion {r.formula_version} · Profil {r.profile_id} · Einheit {r.unit}")
+        with st.expander(f"{md.code} {md.name} – Formel, Eingänge, Herleitung und Belege"):
+            _render_trace(case, res, mid)
     with st.container(key="card_catalog"):
         st.markdown("#### Kennzahlenkatalog – Erweiterungen (nicht umgesetzt)")
         st.dataframe(pd.DataFrame([{"Kennung": c, "Kennzahl": n, "Formel (Formelblatt 4.2/4.3)": f,
                                     "Status": "nicht umgesetzt"} for c, n, f in PLANNED]), hide_index=True,
                      width="stretch")
+
+
+def _render_trace(case, res, mid: str) -> None:
+    from ..trace import build_trace
+
+    tv = build_trace(case, res, mid)
+    md = METRIC_BY_ID[mid]
+    st.markdown("\n".join(f"- **{escape(k)}:** {escape(v)}" for k, v in tv.header.items()))
+    st.caption(escape(md.explanation) + f" · Arbeitshypothese {md.hypothesis}")
+
+    st.markdown("##### 1. Ergebnis und Eingänge je Jahr")
+    for y in res.years:
+        r = res.metric(mid, y)
+        st.markdown(f"**{y}: {metric_value(r)}**" + (f" · Variante: {escape(r.variant)}" if r.variant else ""))
+        st.dataframe(pd.DataFrame([{
+            "Eingang": o.label,
+            "Wert (Mio. bzw. Einheit)": "fehlt" if o.value is None else amount(o.value, 0 if abs(o.value) >= 100 else 3),
+            "Herkunft": o.source, "Hinweis": o.note} for o in r.operands]), hide_index=True, width="stretch")
+
+    if tv.terms:
+        st.markdown("##### 2. Abgeleitete Größen und ihre Zusammensetzung")
+        for tt in tv.terms:
+            t = tt.term
+            st.markdown(f"**{escape(t.name)}** = {escape(t.formula)}  \n"
+                        + " · ".join(f"{y}: **{escape(v)}**" for y, v in tt.values.items() if v))
+            st.caption(f"{escape(t.definition)} Quelle: {escape(t.source)}. Status: {escape(t.status)}."
+                       + "".join(f" {escape(n)}" for n in t.notes))
+            if tt.components:
+                st.dataframe(pd.DataFrame([{"±": c.sign, "Bestandteil": c.label, "Art": c.kind,
+                                            **{str(y): c.values.get(y, "") for y in res.years}, "Hinweis": c.note}
+                                           for c in tt.components]), hide_index=True, width="stretch")
+
+    st.markdown("##### 3. Rohwerte mit Quelle und Beleg")
+    st.caption("„verwendet“ = normalisierter Wert, mit dem gerechnet wird. „gedruckt“ = Originalwert laut Quelle. "
+               "Die Fundstellenprüfung ist technisch und keine fachliche Bestätigung.")
+    st.dataframe(pd.DataFrame([{
+        "Feld": r.field_name, "Jahr": r.year, "Originalbezeichnung": r.label_original, "gedruckt": r.printed,
+        "Einheit": r.unit, "verwendet": r.used, "Status": r.status, "Dokument": r.document, "PDF-Seite": r.pdf_page,
+        "gedr. Seite": r.printed_page, "Beleg": r.evidence, "Fundstellenprüfung": r.check, "Korrektur": r.correction,
+        "Abgrenzung": r.field_note} for r in tv.raw]), hide_index=True, width="stretch",
+        column_config={"Jahr": st.column_config.NumberColumn(format="%d"),
+                       "Beleg": st.column_config.TextColumn(width="large")})
+
+    st.markdown("##### 4. Fehlende Eingaben, Annahmen und offene fachliche Fragen")
+    any_limit = False
+    for y, items in tv.limits.items():
+        for it in items:
+            any_limit = True
+            st.warning(f"{y}: {it}")
+    if not any_limit:
+        st.caption("Keine fehlenden Eingaben oder Annahmen für diese Kennzahl.")
+    for op in tv.open_points:
+        st.info(f"**{op.point_id} – {escape(op.title)}:** {escape(op.summary)}  \nFundstellen: {escape(op.sources)}",
+                icon=":material/help:")
 
 
 # ==========================================================================
