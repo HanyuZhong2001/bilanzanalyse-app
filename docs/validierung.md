@@ -38,3 +38,63 @@ Ausgeführt mit `.venv/bin/python -m unittest discover -s tests` (Python 3.11.2)
 | Oberfläche | lokaler Prüfserver (Port 8502), Demofall | Diagnosebereich zeigt ohne Schlüssel Schritt 1 „fehler“ und 2–4 „übersprungen“; Kennzahlen-Expander zeigen die Kette; keine Exception | erfüllt |
 
 **Ausstehend:** Live-Diagnose und Live-Extraktion über SAIA (Henkel GB 2024, adidas GB 2024), Modellvergleich `qwen3.6-35b-a3b` gegenüber `qwen3-30b-a3b-instruct-2507`, Test von `SAIA_RESPONSE_FORMAT = "json_object"`, Cloud-Bereitstellung. Siehe Teamdatei, OP-T01 bis OP-P05.
+
+## Ergänzung P-0004 (2026-12-16): SAIA-Fehlerursachen, Batches, Live-Prüfung
+
+Alle Live-Aufrufe liefen mit dem lokal hinterlegten GWDG-Schlüssel (Wert nicht protokolliert) gegen `https://chat-ai.academiccloud.de/v1`. Testdokument war Henkel Geschäftsbericht 2024 (396 PDF-Seiten). Werte sind mit dem PDF-Text abgeglichen, nicht mit Referenzlösungen.
+
+### Belegte Fehlerursachen
+| Beobachtung | Ursache (gemessen) |
+|---|---|
+| qwen3.6-35b-a3b scheitert in Diagnose-Schritt 3 | Thinking ist standardmäßig an. Bei `max_tokens=64` gingen alle 64 Tokens in die Denkphase (`reasoning_tokens=64`), `content` blieb leer, `finish_reason=length`. Mit `chat_template_kwargs={"enable_thinking": false}` antwortet das Modell in 0,1 s mit 2 Tokens. Kein Verbindungsfehler. |
+| DeepSeek: Fehler mit `max_tokens=16000` | Der alte Einzelauftrag (14 Seiten, 25.693 Zeichen, 44 Felder, 13.489 Eingabetokens) lief 110 s und endete mit `finish_reason=length`. Alle 16.000 Ausgabetokens waren Denk-Tokens, `content` blieb leer. Kein HTTP- oder Kontextfehler. Ein kleiner Test mit `max_tokens=16000` war erfolgreich. |
+| gemma-4-31b-it: Timeout nach 300 s | Nicht erneut als Einzelauftrag gemessen. Erklärung aus den Batch-Messungen: Gemma erzeugt bei rund 0 Denk-Tokens etwa 35–50 Tokens/s. 88 Feld-Jahr-Einträge mit Belegen (geschätzt mehr als 10.000 Ausgabetokens) brauchen in einem Auftrag deutlich über 300 s. Diese Ursache ist abgeleitet, nicht direkt belegt. |
+
+### Live-Ergebnisse
+1. **Kleiner Ausschnitt** (PDF-S. 211–212, 4 Bilanzfelder × 2 Jahre):
+
+| Modell | Ergebnis | Laufzeit |
+|---|---|---|
+| gemma-4-31b-it | 8/8 korrekt | 36 s |
+| deepseek-v4.1-flash-1017 | 8/8 korrekt, 1.549 Denk-Tokens | 22 s |
+| qwen3-30b-a3b-instruct-2507 | nur 4/8, Vorjahr fehlt | 4 s |
+| qwen3.6-35b-a3b (Non-Thinking) | zweimal ungültige `field_id`, verworfen | – |
+
+2. **Vollständige Haupttabellen** (8 Batches, 14 Seiten, 44 Felder):
+
+| Modell | Ergebnis | Laufzeit gesamt | je Einzelaufruf |
+|---|---|---|---|
+| gemma | 8/8 Batches ok | 413 s | 13–132 s; der Batch mit 132 s enthielt einen Format-Reparaturversuch, jeder Aufruf blieb unter 120 s |
+| deepseek | 8/8 Batches ok | 254 s | 6–57 s; bis zu 5.832 Denk-Tokens je Batch |
+
+3. **Vollständiger Bericht mit Anhang** (Haupttabellen aus dem Cache):
+   - **gemma:**
+     - 19/20 Batches im ersten Lauf, 162 s. A-12 wurde verworfen, weil das Modell „ [Anhang]“ an die Feld-IDs angehängt hatte.
+     - Die Extraktion wurde korrekt als „unvollständig“ markiert; die betroffenen Felder standen als fehlend mit Hinweis, nicht als 0.
+     - **Fortsetzen:** 19 Batches aus dem Cache, nur A-12 neu gesendet, 14,7 s, Status „vollständig“.
+     - Ergebnis: 89 von 124 Feld-Jahr-Kombinationen belegt, 35 fehlend (u. a. Material- und Personalaufwand, die bei Henkel im UKV nicht separat stehen), 1 unklar (Strich „–“ bei Schulden zur Veräußerung 2023).
+   - **deepseek:**
+     - 20/22 Batches, 363 s. A-11 wurde zweimal halbiert und dann erfolgreich extrahiert.
+     - A-01 und A-10 (je 1 Feld) waren nicht weiter teilbar, weil die Denkphase das ganze Budget von 6.840 Tokens verbrauchte. Sie wurden als abgeschnitten erkannt, nicht übernommen und als „unvollständig“ markiert.
+
+### Fachliche Auffälligkeiten (menschlich zu prüfen)
+- Gemma übernahm als `zinsaufwand` den Zinsaufwand aus der Pensionstabelle (PDF-S. 272: 158 bzw. 167 Mio. €). DeepSeek lehnte dieselbe Stelle als nicht passend ab. Der Wert ist als „automatisch, nicht manuell geprüft“ gekennzeichnet; fachlich ist das vermutlich nicht der gesuchte Zinsaufwand (O-6).
+- `finanzaufwendungen` wurde positiv (113) ausgegeben, in der GuV steht ein negatives Vorzeichen. Das Modell hat das in `note` vermerkt.
+
+### Folgerungen
+- `gemma-4-31b-it` hat auf diesem einen Testdokument die Haupttabellen vollständig und korrekt extrahiert; nach einmaligem Fortsetzen war auch der Anhang vollständig. Das ist ein Einzelfall, keine Validierung über mehrere Unternehmen.
+- Die DeepSeek-Modelle liefern gute Werte, aber ihre Denkphase lässt sich über SAIA nicht dokumentiert abschalten und ist unberechenbar lang. Für den Standardbetrieb sind sie daher ungeeignet, solange es keinen dokumentierten Schalter gibt.
+- `qwen3-30b-a3b-instruct-2507` liefert im Test keine Vorjahreswerte. `qwen3.6-35b-a3b` im Non-Thinking-Modus lieferte zweimal ungültige Feld-IDs. Mit dem neuen Vorfilter (Zusatz „[…]“ wird bereinigt, unbekannte IDs werden verworfen) ist das nicht erneut live geprüft.
+- Offen: Vergleich auf einem festen Testbestand mit weiteren Unternehmen (OP-T02).
+
+### Automatisierte Tests
+`.venv/bin/python -m unittest discover -s tests`: 89 Tests, OK, 1 übersprungen (Test „ohne Schlüssel“, weil lokal ein Schlüssel vorhanden ist), Laufzeit ca. 108 s. Neu in `tests/test_batching.py` (26 Tests, simulierte HTTP-Antworten):
+- Modellprofile und Diagnose mit demselben Profil
+- Fehlerarten: Parameter, Kontext, abgeschnitten mit leerer bzw. teilweiser Antwort, leer, Timeout
+- Planung: keine Seite weggelassen, Feldgruppen, begrenztes Teilen
+- abgeschnittene Antworten werden nicht übernommen
+- Zusammenführung bewahrt Jahre, Einheiten und Quellen; Konflikte werden markiert
+- Teilfehler löschen keine Werte; fehlend bleibt `None`
+- Fortsetzen sendet erfolgreiche Batches nicht erneut
+- Oberfläche: kein Start durch Rerun
+- Vorfilter für Feld-IDs

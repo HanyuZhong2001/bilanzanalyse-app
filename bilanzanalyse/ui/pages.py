@@ -142,17 +142,64 @@ def _start_analysis(data: bytes, filename: str, prev: Optional[tuple[bytes, str]
         case.messages.append(("warning", f"Berichtsrahmen erkannt, aber keine Werte extrahiert. {problem} "
                                          "Es werden keine Beispieldaten eingesetzt."))
         return
-    with st.spinner(f"KI-Extraktion läuft (Haupttabellen, dann Anhang; {config.provider_label()}, Modell "
-                    f"{config.active_model()}) – das kann einige Minuten dauern …"):
-        run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=prev_doc)
+    _run_extraction(case, doc, prev_doc, "KI-Extraktion in Batches (Haupttabellen, dann Anhang)")
+
+
+RUNNING_KEY = "extraction_running"
+
+
+def _run_extraction(case, doc, prev_doc, title: str) -> None:
+    """Startet die Batch-Extraktion genau einmal je Klick; zeigt Batch, Fortschritt, Laufzeit und gefundene Werte.
+
+    Ein Rerun ohne Klick löst nie eine Extraktion aus. Wird der Lauf durch eine Interaktion unterbrochen, bleiben
+    alle bis dahin erfolgreichen Batches im Sitzungscache und werden beim Fortsetzen nicht erneut gesendet.
+    """
+    if st.session_state.get(RUNNING_KEY):
+        st.warning("In dieser Sitzung läuft bereits eine Extraktion; es wird kein zweiter Lauf gestartet.")
+        return
+    st.session_state[RUNNING_KEY] = True
+    try:
+        with st.status(f"{title} – {config.provider_label()}, Modell {config.active_model()}", expanded=True) as box:
+            line = st.empty()
+            bar = st.progress(0.0)
+            hist = st.empty()
+            done_rows: list[str] = []
+
+            def progress(ev: dict) -> None:
+                total = max(ev.get("total") or 1, 1)
+                bar.progress(min(ev.get("done", 0) / total, 1.0))
+                head = (f"Batch {min(ev.get('done', 0) + (1 if ev['event'] == 'batch_start' else 0), total)}/{total}"
+                        f" · Laufzeit {ev.get('elapsed_s', 0):.0f} s · bisher {ev.get('values_found', 0)} Werte gefunden")
+                if ev["event"] == "batch_start":
+                    pages = ev.get("pages") or []
+                    line.markdown(f"**{head}**  \nAktuell: `{ev['batch_id']}` {ev.get('group', '')} · PDF-Seiten "
+                                  f"{', '.join(map(str, pages))} · {ev.get('n_fields')} Felder · {ev.get('chars')} "
+                                  f"Zeichen · Ausgabebudget {ev.get('max_tokens')} Tokens · Lese-Timeout "
+                                  f"{int(config.saia_timeout())} s")
+                elif ev["event"] in ("batch_done", "batch_split"):
+                    dur = f", {ev['duration_s']} s" if ev.get("duration_s") is not None else ""
+                    done_rows.append(f"- `{ev['batch_id']}` {ev.get('group', '')}: {ev.get('status')}"
+                                     + (f" ({ev.get('kind')})" if ev.get("kind") else "") + dur)
+                    hist.markdown("\n".join(done_rows[-12:]))
+                    line.markdown(f"**{head}**")
+
+            run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=prev_doc, progress=progress)
+            est = case.extraction_state or {}
+            state = {"vollständig": "complete", "unvollständig": "error", "fehlgeschlagen": "error"}.get(
+                est.get("status"), "complete")
+            box.update(label=f"{title}: {est.get('status', 'beendet')} ({est.get('n_ok', 0)}/{est.get('n_batches', 0)} "
+                             f"Batches, {est.get('elapsed_s', 0)} s)", state=state, expanded=False)
+    finally:
+        st.session_state[RUNNING_KEY] = False
 
 
 def _api_diagnosis() -> None:
     """Manuell startbare Verbindungsdiagnose (keine PDF-Inhalte, kein Schlüssel in der Anzeige)."""
     with st.expander("API-Verbindung prüfen (GWDG SAIA)", icon=":material/network_check:"):
-        st.caption("Prüft nur auf Klick: 1. Konfiguration, 2. Modellliste und gewähltes Modell, 3. kurzer "
-                   "Generierungsaufruf, 4. JSON-Testantwort. Es werden keine Berichtsinhalte gesendet; je Prüfung "
-                   "höchstens drei kleine Anfragen (zählen zum SAIA-Kontingent).")
+        st.caption("Prüft nur auf Klick: 1. Konfiguration und Modellprofil, 2. Modellliste und gewähltes Modell, "
+                   "3. kurzer Generierungsaufruf, 4. JSON-Testantwort – mit demselben Modellprofil wie die Extraktion. "
+                   "Es werden keine Berichtsinhalte gesendet; je Prüfung höchstens drei kleine Anfragen (zählen zum "
+                   "SAIA-Kontingent). Eine bestandene Diagnose belegt keine erfolgreiche PDF-Extraktion.")
         if st.button("API-Verbindung prüfen", key="btn_diag"):
             from ..llm_providers import diagnose
 
@@ -212,7 +259,8 @@ def page_report() -> None:
             problem = config.config_problem()
             if not problem:
                 st.success(f"KI-Extraktion konfiguriert: {api['provider_label']} · Modell `{api['model']}`"
-                           + (f" · `{api['base_url']}`" if api["provider"] == config.PROVIDER_SAIA else
+                           + (f" · `{api['base_url']}` · Lese-Timeout {int(config.saia_timeout())} s je Batch · "
+                              f"SAIA_THINKING={config.saia_thinking()}" if api["provider"] == config.PROVIDER_SAIA else
                               f" · Effort `{api['effort']}`") + ". Die Extraktionsqualität dieses Modells ist "
                            "noch nicht validiert – Werte bitte stichprobenartig prüfen.")
             else:
@@ -250,10 +298,25 @@ def page_report() -> None:
                     unsafe_allow_html=True)
         show_messages(case)
         doc = get_doc()
-        if case.mode == MODE_FRAME_ONLY and doc is not None and not config.config_problem() and can_extract(case)[0]:
-            if st.button("KI-Extraktion für dieses Dokument starten", key="btn_extract_now"):
-                with st.spinner("KI-Extraktion läuft …"):
-                    run_ai_extraction(case, doc, cache=extraction_cache(), prev_doc=get_prev_doc())
+        est = case.extraction_state or {}
+        if est.get("status") in ("unvollständig", "fehlgeschlagen"):
+            st.warning(f"**Extraktion {est['status']}:** {est.get('n_ok', 0)} von {est.get('n_batches', 0)} Batches "
+                       f"erfolgreich, {est.get('n_failed', 0)} fehlgeschlagen ("
+                       + ", ".join(f"{b}: {k}" for b, k in list((est.get("failed") or {}).items())[:8])
+                       + "). Betroffene Felder sind als fehlend markiert (nicht null). Details im "
+                       "Extraktionsprotokoll unten.", icon=":material/warning:")
+        running = bool(st.session_state.get(RUNNING_KEY))
+        can_run = doc is not None and not config.config_problem() and can_extract(case)[0]
+        if case.mode == MODE_FRAME_ONLY and can_run and est.get("status") != "fehlgeschlagen":
+            if st.button("KI-Extraktion für dieses Dokument starten", key="btn_extract_now", disabled=running):
+                _run_extraction(case, doc, get_prev_doc(), "KI-Extraktion in Batches")
+                st.rerun()
+        if can_run and est.get("status") in ("unvollständig", "fehlgeschlagen"):
+            if st.button("Extraktion fortsetzen (nur fehlgeschlagene Batches)", key="btn_extract_resume",
+                         disabled=running, help="Erfolgreiche Batches werden aus dem Sitzungscache übernommen und "
+                                                "nicht erneut gesendet. Zuvor per Zeitüberschreitung abgebrochene "
+                                                "Batches werden verkleinert gesendet."):
+                _run_extraction(case, doc, get_prev_doc(), "Extraktion fortsetzen")
                 st.rerun()
         if case.values:
             l1, l2, l3 = st.columns(3)
@@ -297,14 +360,22 @@ def page_report() -> None:
                     "Punktzahl": r["score"] if r["score"] is not None else "Folgeseite"}
                     for r in case.page_selection_info]), hide_index=True, width="stretch")
             if case.extraction_log:
+                def _i(r, k):
+                    return (r.get("info") or {}).get(k)
+
                 st.dataframe(pd.DataFrame([{
-                    "Stufe": r["stage"], "Dokument": r["doc_role"], "Seiten": len(r["pages"]),
-                    "Felder": len(r["field_ids"]), "Zeichen": r.get("chars"), "Cache": "ja" if r["cached"] else "nein",
-                    "Modell": (r.get("info") or {}).get("model"), "Prompt": (r.get("info") or {}).get("prompt_version"),
-                    "Eingabe-Tokens": (r.get("info") or {}).get("input_tokens"),
-                    "Fehler": r.get("error") or ""} for r in case.extraction_log]), hide_index=True, width="stretch")
-            st.caption("Cache-Schlüssel: Dokument-Hash, Prompt-/Schemaversion, Modell, Effort, Seiten und Felder. "
-                       "Navigation löst keine neue Extraktion aus.")
+                    "Batch": r.get("batch_id") or r["stage"], "Gruppe": r.get("group") or r["stage"],
+                    "Dokument": r["doc_role"], "PDF-Seiten": ", ".join(map(str, r["pages"])),
+                    "Felder": len(r["field_ids"]), "Zeichen": r.get("chars"), "Budget": r.get("max_tokens"),
+                    "Status": r.get("status") or ("cache" if r.get("cached") else ""),
+                    "Fehlerart": r.get("kind") or "", "HTTP": _i(r, "http_status"), "Laufzeit s": _i(r, "duration_s"),
+                    "finish": _i(r, "finish_reason"), "Tokens ein": _i(r, "input_tokens"),
+                    "Tokens aus": _i(r, "output_tokens"), "davon Denken": _i(r, "reasoning_tokens"),
+                    "Einträge": r.get("n_items"), "Modell": _i(r, "model"), "Prompt": _i(r, "prompt_version"),
+                    "Meldung": r.get("error") or ""} for r in case.extraction_log]), hide_index=True, width="stretch")
+            st.caption("Je Batch nur sichere Metadaten (keine Berichtstexte, kein Schlüssel). Cache-Schlüssel: "
+                       "Dokument-Hash, Prompt-/Schema-/Formatversion, Provider, Modell, Modellprofil, Seiten und Felder. "
+                       "Navigation löst keine neue Extraktion aus; „Fortsetzen“ sendet nur nicht erfolgreiche Batches.")
 
 
 # ==========================================================================

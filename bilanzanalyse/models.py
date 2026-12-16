@@ -266,6 +266,8 @@ class AnalysisCase:
     messages: list[tuple[str, str]] = field(default_factory=list)  # (level, text)
     extraction_runs: int = 0
     extraction_log: list[dict] = field(default_factory=list)
+    # Stand der Batch-Extraktion: status (vollständig/unvollständig/fehlgeschlagen), Batches, Fehler, Zeitstempel
+    extraction_state: dict = field(default_factory=dict)
     model_used: Optional[str] = None
     usage: dict = field(default_factory=dict)
     method_profile_id: str = "formelblatt-2026-12-10"

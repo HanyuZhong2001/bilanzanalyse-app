@@ -1,12 +1,14 @@
 """KI-Extraktion (mehrstufig) über den konfigurierten Provider (`llm_providers`: GWDG SAIA oder optional Anthropic).
 
-Stufen (je Dokument):
-1. Haupttabellen: Konzernbilanz, Konzern-GuV, Kapitalflussrechnung (Seiten aus `report_frame.select_pages`).
+Stufen (je Dokument), jeweils in kleinen Batches (`batching.py`):
+1. Haupttabellen: Konzernbilanz, Konzern-GuV, Kapitalflussrechnung (Seiten aus `report_frame.select_pages`),
+   je Bestandteil nur dessen Seiten und Felder.
 2. Anhang: gezielt gesuchte Anhangseiten (Suchbegriffe je Feld, begrenzte Seitenzahl) für Anhangfelder
-   und in Stufe 1 offen gebliebene Felder.
+   und in Stufe 1 offen gebliebene Felder, gruppiert nach Trefferseiten (Themen).
 
-Je Aufruf wird ein Cache-Schlüssel aus Dokument-Hash, Prompt-/Schema-/Formatversion, Provider, Basis-URL,
-Modell, Modellparametern, Seiten und Feldliste gebildet. Gleiche Anfragen werden nicht erneut gesendet (auch nicht bei Navigation).
+Je Batch wird ein Cache-Schlüssel aus Dokument-Hash, Prompt-/Schema-/Formatversion, Provider, Basis-URL,
+Modell, Modellparametern, Seiten und Feldliste gebildet. Erfolgreiche Batches werden nicht erneut gesendet
+(weder bei Navigation noch beim Fortsetzen).
 
 Das Modell gibt Seite und Beleg selbst aus (keine nativen Citations); `evidence_check` prüft diese Angaben technisch gegen den PDF-Text. Diese Prüfung ist keine
 fachliche Bestätigung. Diese Datei enthält keine Kennzahlenberechnung und erhält keine Referenzwerte.
@@ -47,10 +49,9 @@ from .numbers import number_variants, parse_number
 from .pdf_reader import PdfDocument
 from .units import normalize_unit_text
 
-PROMPT_VERSION = "extraction_v2"
+PROMPT_VERSION = "extraction_v3"
 SCHEMA_VERSION = "schema_v2"
 MAX_NOTE_PAGES = 12
-MAX_CHARS_PER_CALL = 160_000  # Textmengenbegrenzung je Aufruf
 
 FieldId = Literal[tuple(f.field_id for f in extraction_fields())]  # type: ignore[valid-type]
 
@@ -105,6 +106,8 @@ ExtractionError = ProviderError  # verständliche Fehlermeldung für die Oberfl�
 
 @dataclass
 class StageRun:
+    """Protokolleintrag je Batch (nur sichere Metadaten, kein Berichtstext, kein Schlüssel)."""
+
     stage: str
     doc_role: str
     pages: list[int]
@@ -114,6 +117,14 @@ class StageRun:
     info: dict = field(default_factory=dict)
     error: Optional[str] = None
     chars: int = 0
+    batch_id: str = ""
+    group: str = ""
+    max_tokens: Optional[int] = None
+    status: str = ""          # ok / cache / fehler / aufgeteilt
+    kind: str = ""            # Fehlerart (llm_providers.K_*)
+    n_items: int = 0
+    n_values: int = 0
+    oversize: bool = False
 
 
 # --------------------------------------------------------------------------
@@ -123,7 +134,9 @@ def system_prompt() -> str:
     return resources.files("bilanzanalyse.prompts").joinpath(f"{PROMPT_VERSION}.txt").read_text(encoding="utf-8")
 
 
-def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef], stage: str) -> tuple[str, int]:
+def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef], stage: str,
+                       group: str = "") -> tuple[str, int]:
+    """Anfragetext eines Batches. Alle übergebenen Seiten werden vollständig gesendet (keine Zeichengrenze)."""
     flist = "\n".join(f"- {f.field_id} [{f.statement}]: {f.name}. {f.description}"
                       + (f" Typische Sammelposition, falls nicht separat: {f.contained_in_hint}." if f.contained_in_hint
                          else "")
@@ -134,13 +147,13 @@ def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef
     for p in pages:
         printed = doc.printed_label(p) or "unbekannt"
         text = doc.page_text(p).replace("</seite>", "")
-        if used + len(text) > MAX_CHARS_PER_CALL:
-            break
         used += len(text)
         blocks.append(f'<seite pdf="{p}" gedruckt="{printed}">\n{text}\n</seite>')
     stage_label = "Haupttabellen" if stage == STAGE_MAIN else "Anhang"
-    head = (f"Stufe: {stage_label}. Dokument: {doc.filename} ({doc.page_count} PDF-Seiten). Die folgenden "
-            f"{len(blocks)} Seiten wurden per Textsuche ausgewählt.\n\nGesuchte Positionen:\n{flist}\n\n")
+    part = f" Teilauftrag: {group}." if group else ""
+    head = (f"Stufe: {stage_label}.{part} Dokument: {doc.filename} ({doc.page_count} PDF-Seiten). Die folgenden "
+            f"{len(blocks)} Seiten wurden per Textsuche ausgewählt. Gesucht sind nur diese {len(fields)} "
+            f"Positionen (Belege kurz halten):\n{flist}\n\n")
     return head + "\n\n".join(blocks), used
 
 
@@ -150,13 +163,53 @@ def cache_key(doc_hash: str, stage: str, pages: list[int], field_ids: list[str],
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def call_model(user_content: str, client=None, provider=None) -> tuple[ExtractionOut, dict]:
+_KNOWN_IDS = {f.field_id for f in extraction_fields()}
+
+
+def drop_unknown_field_ids(data) -> list[str]:
+    """Vorfilter vor der Schema-Validierung.
+
+    1. Aus der Feldliste mitkopierte Zusätze werden entfernt (z. B. „materialaufwand [Anhang]“ -> „materialaufwand“;
+       beobachtet bei gemma-4-31b-it am 2026-12-16). Das ist eindeutig, weil nur exakte IDs übrig bleiben dürfen.
+    2. Einträge mit danach weiterhin unbekannter field_id (z. B. Tippfehler) sind keiner Position zuordenbar und werden
+       protokolliert verworfen, statt die ganze Antwort ungültig zu machen.
+    Alle übrigen Schemaregeln bleiben unverändert streng."""
+    removed: list[str] = []
+    if not isinstance(data, dict):
+        return removed
+    for key in ("items", "not_found"):
+        entries = data.get(key)
+        if isinstance(entries, list):
+            keep = []
+            for e in entries:
+                fid = e.get("field_id") if isinstance(e, dict) else None
+                if isinstance(fid, str) and fid not in _KNOWN_IDS:
+                    cleaned = re.sub(r"\s*\[[^\]]*\]\s*$", "", fid).strip().strip("`'\"")
+                    if cleaned in _KNOWN_IDS:
+                        e["field_id"] = cleaned
+                        removed.append(f"{key}:{fid[:40]} -> {cleaned} (bereinigt)")
+                        keep.append(e)
+                        continue
+                    removed.append(f"{key}:{fid[:40]}")
+                else:
+                    keep.append(e)
+            data[key] = keep
+    return removed
+
+
+def call_model(user_content: str, client=None, provider=None, max_tokens: Optional[int] = None,
+               meta: Optional[dict] = None) -> tuple[ExtractionOut, dict]:
     """Ein Extraktionsaufruf über den konfigurierten Provider (SAIA: plus höchstens ein Formatreparaturversuch).
 
     Wirft ExtractionError mit verständlicher Meldung; ungültige oder abgeschnittene Antworten werden nie übernommen.
     """
     prov = provider or get_provider(client)
-    parsed, info = prov.generate_structured(system_prompt(), user_content, ExtractionOut)
+    import inspect
+
+    params = inspect.signature(prov.generate_structured).parameters
+    extra = {k: v for k, v in (("max_tokens", max_tokens), ("meta", meta), ("prefilter", drop_unknown_field_ids))
+             if k in params}  # Test-/Fremdprovider ohne erweiterte Signatur erhalten nur die Pflichtargumente
+    parsed, info = prov.generate_structured(system_prompt(), user_content, ExtractionOut, **extra)
     info = dict(info)
     info["prompt_version"] = PROMPT_VERSION
     info["schema_version"] = SCHEMA_VERSION

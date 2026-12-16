@@ -46,7 +46,7 @@ def export_case(case: AnalysisCase) -> bytes:
             "hidden_reserves": [asdict(h) for h in case.hidden_reserves],
             "method_profile_id": case.method_profile_id, "industry_dataset": case.industry_dataset,
             "selected_metrics": case.selected_metrics, "qualitative": case.qualitative,
-            "prep_notes": case.prep_notes, "change_log": case.change_log, "extraction_log": case.extraction_log,
+            "prep_notes": case.prep_notes, "change_log": case.change_log, "extraction_log": case.extraction_log, "extraction_state": case.extraction_state,
             "model_used": case.model_used, "demo_info": case.demo_info,
         },
     }
@@ -88,6 +88,7 @@ def import_case(data: bytes) -> AnalysisCase:
     case.prep_notes = f.get("prep_notes", "")
     case.change_log = list(f.get("change_log", []))
     case.extraction_log = list(f.get("extraction_log", []))
+    case.extraction_state = dict(f.get("extraction_state", {}))
     case.model_used = f.get("model_used")
     case.demo_info = dict(f.get("demo_info", {}))
     case.messages.append(("info", f"Analysefall aus JSON importiert (ursprüngliche Quelle: {f.get('mode')}). "

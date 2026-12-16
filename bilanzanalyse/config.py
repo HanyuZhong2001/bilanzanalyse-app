@@ -20,9 +20,12 @@ PROVIDERS = (PROVIDER_SAIA, PROVIDER_ANTHROPIC)
 DEFAULT_PROVIDER = PROVIDER_SAIA
 
 DEFAULT_SAIA_BASE_URL = "https://chat-ai.academiccloud.de/v1"
-DEFAULT_SAIA_MODEL = "qwen3.6-35b-a3b"   # vorläufige Vorgabe, Extraktionsqualität nicht validiert
-DEFAULT_SAIA_TIMEOUT = 300               # Sekunden je Anfrage (Lesezeit); in der SAIA-Doku nicht spezifiziert
-DEFAULT_SAIA_MAX_TOKENS = 16000          # Obergrenze der Antwortlänge; abgeschnittene Antworten werden verworfen
+DEFAULT_SAIA_MODEL = "gemma-4-31b-it"    # Verbindungskandidat (Diagnose bestanden); Extraktionsqualität nicht validiert
+DEFAULT_SAIA_TIMEOUT = 120               # Lese-Timeout je kleinem Batch (s); Ausgangswert, keine garantierte Laufzeit
+DEFAULT_SAIA_MAX_TOKENS = 16000          # Obergrenze je Aufruf; das Budget je Batch wird kleiner berechnet
+DEFAULT_SAIA_THINKING = "aus"            # "aus": dokumentierten Non-Thinking-Schalter des Modellprofils nutzen; "modell": nichts senden
+DEFAULT_SAIA_BATCH_FIELDS = 8            # höchstens so viele Felder je Extraktionsbatch
+DEFAULT_SAIA_BATCH_CHARS = 20000         # Zielumfang Seitentext je Batch (Zeichen); Seiten werden nie weggelassen
 DEFAULT_SAIA_TEMPERATURE = 0.0           # wie im Chat-Beispiel der SAIA-Doku; für Extraktion deterministischer
 DEFAULT_SAIA_RESPONSE_FORMAT = "none"    # "none" | "json_object"; response_format ist in der SAIA-Doku nicht dokumentiert
 
@@ -104,6 +107,19 @@ def saia_max_tokens() -> int:
 
 def saia_temperature() -> float:
     return min(2.0, max(0.0, _num("SAIA_TEMPERATURE", DEFAULT_SAIA_TEMPERATURE, float)))
+
+
+def saia_thinking() -> str:
+    value = (get_setting("SAIA_THINKING", DEFAULT_SAIA_THINKING) or DEFAULT_SAIA_THINKING).strip().lower()
+    return value if value in ("aus", "modell") else DEFAULT_SAIA_THINKING
+
+
+def saia_batch_fields() -> int:
+    return min(30, max(1, _num("SAIA_BATCH_FIELDS", DEFAULT_SAIA_BATCH_FIELDS, int)))
+
+
+def saia_batch_chars() -> int:
+    return max(2000, _num("SAIA_BATCH_CHARS", DEFAULT_SAIA_BATCH_CHARS, int))
 
 
 def saia_response_format() -> str:

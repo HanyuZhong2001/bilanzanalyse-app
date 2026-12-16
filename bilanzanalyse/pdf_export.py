@@ -189,8 +189,16 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
         ap(_p(f"Geprüfte Abschnitte: Haupttabellen PDF-Seiten {', '.join(map(str, case.selected_pages)) or '–'}; "
               f"Anhang PDF-Seiten {', '.join(map(str, case.note_pages)) or '–'} (Auswahl per Textsuche über alle Seiten)."))
     if case.extraction_log:
-        info0 = case.extraction_log[0].get("info") or {}
-        ap(_p(f"Extraktion: {len(case.extraction_log)} Stufenläufe, Provider {info0.get('provider', '–')}"
+        ok_runs = [r for r in case.extraction_log if r.get("status") in ("ok", "cache", "")]
+        info0 = (ok_runs[0] if ok_runs else case.extraction_log[0]).get("info") or {}
+        est = case.extraction_state or {}
+        if est:
+            ap(_p(f"Extraktionsstand: <b>{est.get('status', '–')}</b> – {est.get('n_ok', 0)} von "
+                  f"{est.get('n_batches', 0)} Batches erfolgreich, {est.get('n_failed', 0)} fehlgeschlagen, "
+                  f"{est.get('conflicts', 0)} widersprüchliche Angaben markiert (Stand {est.get('finished_at', '–')})."
+                  + (" Felder fehlgeschlagener Batches sind als fehlend gekennzeichnet (nicht null)."
+                     if est.get("n_failed") else "")))
+        ap(_p(f"Extraktion: {len(case.extraction_log)} Protokolleinträge (Batches), Provider {info0.get('provider', '–')}"
               f" ({info0.get('base_url', '–')}), Modell {case.model_used or '–'}, Prompt "
               f"{info0.get('prompt_version', '–')}" + (f", Format {info0['format_version']}" if info0.get(
                   "format_version") else "") + ". Extrahierte Werte wurden automatisch übernommen und sind nicht "

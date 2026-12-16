@@ -84,3 +84,28 @@ Die offenen fachlichen Punkte tragen jetzt feste IDs. Sie sind in `bilanzanalyse
 - OP-F06: Formelblatt Abschn. 0 („besser/schlechter“) gegenüber neutralem Abstand (P-0002, CLAUDE.md).
 - OP-F10: Plausibilitätswarnungen mit Schwellen (Formelblatt Abschn. 7 Nr. 7) sind nicht umgesetzt.
 - OP-F01: Freigabe der Formelblatt-Abschnitte 2–7.
+
+## SAIA-Extraktion in Batches (P-0004, 2026-12-16)
+
+### Confirmed durch Hannas Auftrag P-0004
+- Die Extraktion läuft nicht mehr als ein großer Auftrag, sondern in kleinen Batches: je Bilanz, GuV und Kapitalflussrechnung sowie je Anhangthema, zusätzlich geteilt nach Textumfang und Feldgruppen. Keine ausgewählte Seite wird weggelassen.
+- Abgeschnittene Antworten werden nicht übernommen. Der betroffene Batch wird begrenzt verkleinert, statt mehr Tokens anzufordern.
+- Fehlgeschlagene Batches löschen keine erfolgreichen Werte. Die Extraktion wird dann sichtbar als „unvollständig“ markiert, und ein Feld gilt erst nach allen relevanten Batches als nicht gefunden.
+- Timeouts werden nicht blind wiederholt. Beim Fortsetzen werden erfolgreiche Batches wiederverwendet.
+- Zusatzparameter wie der Thinking-Schalter werden nur modellbezogen gesendet, wenn sie dokumentiert sind und SAIA sie unterstützt. Diagnose und Extraktion verwenden dasselbe Profil.
+- `gemma-4-31b-it` bleibt getesteter Verbindungskandidat. `qwen3-30b-a3b-instruct-2507` ist zusätzlicher Non-Thinking-Kandidat.
+
+### Proposed (technisch, vom Team zu bestätigen)
+- Standardmodell im Code `gemma-4-31b-it` (bisher `qwen3.6-35b-a3b`). Lese-Timeout 120 s je Batch, höchstens 8 Felder und rund 20.000 Zeichen Seitentext je Batch, Ausgabebudget je Batch 500 + 340 Tokens je Feld zuzüglich Denkreserve (Obergrenze `SAIA_MAX_TOKENS` = 16000). Ein Batch wird höchstens zweimal geteilt.
+- Modellprofile:
+  - `qwen3.6-35b-a3b`: `chat_template_kwargs.enable_thinking=false` (Modellkarte; über SAIA geprüft).
+  - `gemma-4-31b-it`: keine Zusatzparameter, Reserve 1000.
+  - DeepSeek V4 Flash: keine Zusatzparameter, Reserve 6000, weil SAIA keinen Schalter dokumentiert.
+  - Unbekannte Modelle: keine Zusatzparameter, Reserve 2000.
+- Prompt `extraction_v3`: wie v2, aber mit Teilauftrags-Hinweis und Belegen von höchstens 120 statt 200 Zeichen.
+- Die Anhangthemen werden unabhängig vom Ergebnis der Haupttabellen geplant, damit das Fortsetzen stabil bleibt. Offene Hauptfelder werden getrennt nachgesucht (Batches „N-…“, höchstens 6 Seiten).
+- Widersprüchliche Werte desselben Feldes und Jahres aus verschiedenen Batches: Behalten wird der Wert mit der besseren technischen Fundstellenprüfung. Er erhält den Status „unklar“ und einen Hinweis auf beide Fundstellen. Die Entscheidung trifft der Mensch.
+- Streaming ist nicht eingebaut. Bei kleinen Batches bietet die Fortschrittsanzeige je Batch denselben Bediennutzen.
+
+### Offen
+- OP-T02 (Modellwahl) bleibt offen. Zur Entscheidung gehört ein Vergleich auf einem festen Testbestand mit mehr als einem Unternehmen (siehe `docs/validierung.md`, P-0004).
