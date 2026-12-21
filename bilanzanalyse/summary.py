@@ -4,7 +4,7 @@ from __future__ import annotations
 from .calc.engine import AnalysisResult
 from .calc.ratios import METRIC_BY_ID
 from .fmt import amount, metric_change, metric_value, tendency
-from .models import MODE_LABELS, MODE_TEST, STATUS_AUTO, STATUS_DEMO, STATUS_MANUAL, STATUS_MISSING, \
+from .models import MODE_LABELS, MODE_TEST, STATUS_AUTO, STATUS_DEMO, STATUS_MANUAL, STATUS_TABLE, STATUS_MISSING, \
     STATUS_UNCLEAR, AnalysisCase
 
 
@@ -13,9 +13,12 @@ def data_status_line(case: AnalysisCase) -> str:
     total = len(case.values)
     if not total:
         return "Es liegen noch keine Rohwerte vor."
-    return (f"{total} Rohwerte (Positionen × Jahre): {c.get(STATUS_DEMO, 0)} hinterlegt, {c[STATUS_AUTO]} automatisch "
-            f"übernommen und nicht manuell geprüft, {c[STATUS_MANUAL]} manuell geändert, {c[STATUS_UNCLEAR]} unklar, "
-            f"{c[STATUS_MISSING]} nicht verfügbar.")
+    from .workflow import unconfirmed, values_to_confirm
+
+    todo = values_to_confirm(case)
+    return (f"{total} Rohwerte (Positionen × Jahre): {c.get(STATUS_DEMO, 0)} hinterlegt, {c.get(STATUS_TABLE, 0)} aus Tabelle, {c[STATUS_AUTO]} automatisch "
+            f"extrahiert, {c[STATUS_MANUAL]} manuell geändert, {c[STATUS_UNCLEAR]} unklar, {c[STATUS_MISSING]} nicht "
+            f"verfügbar. Pflichtwerte geprüft und übernommen: {len(todo) - len(unconfirmed(case))} von {len(todo)}.")
 
 
 def summary_lines(case: AnalysisCase, res: AnalysisResult) -> list[str]:
@@ -35,7 +38,7 @@ def summary_lines(case: AnalysisCase, res: AnalysisResult) -> list[str]:
         lines.append(f"Strukturbilanz {t}: Summe {amount(s.sbs)} {unit}, bilanzanalytisches Eigenkapital "
                      f"{amount(s.ek)} {unit}, Fremdkapital {amount(s.fk)} {unit}.")
     if sp and sp.a is not None:
-        lines.append(f"Erfolgsspaltung {t} (Kursprofil): A {amount(sp.pots['A'])}, B {amount(sp.pots['B'])}, "
+        lines.append(f"Erfolgsspaltung {t}: A {amount(sp.pots['A'])}, B {amount(sp.pots['B'])}, "
                      f"C {amount(sp.pots['C'])}, D {amount(sp.pots['D'])} {unit}. {sp.state_label}.")
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
@@ -49,6 +52,9 @@ def summary_lines(case: AnalysisCase, res: AnalysisResult) -> list[str]:
         lines.append(txt + ".")
     if res.open_reclass_count():
         lines.append(f"Vorläufig: {res.open_reclass_count()} Umbuchungsvorschlag/-vorschläge sind noch nicht entschieden.")
+    for y, groups in res.reserves_open().items():
+        lines.append(f"Vorläufig: stille Reserven/Lasten {y} nicht ermittelbar ({', '.join(groups)}); nicht als 0 "
+                     "behandelt.")
     lines.append("Diese Zusammenfassung beschreibt rechnerische Ergebnisse. Sie enthält keine Ursachenanalyse, keinen "
                  "Kreditscore und kein Kreditvotum; die fachliche Würdigung erfolgt durch den Menschen.")
     if case.mode == MODE_TEST:

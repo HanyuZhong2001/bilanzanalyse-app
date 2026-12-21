@@ -20,9 +20,9 @@ PROVIDERS = (PROVIDER_SAIA, PROVIDER_ANTHROPIC)
 DEFAULT_PROVIDER = PROVIDER_SAIA
 
 DEFAULT_SAIA_BASE_URL = "https://chat-ai.academiccloud.de/v1"
-DEFAULT_SAIA_MODEL = "qwen3.6-35b-a3b"   # vorläufige Vorgabe, Extraktionsqualität nicht validiert
-DEFAULT_SAIA_TIMEOUT = 300               # Sekunden je Anfrage (Lesezeit); in der SAIA-Doku nicht spezifiziert
-DEFAULT_SAIA_MAX_TOKENS = 16000          # Obergrenze der Antwortlänge; abgeschnittene Antworten werden verworfen
+DEFAULT_SAIA_MODEL = "gemma-4-31b-it"    # Teamentscheidung; Extraktionsqualität nicht systematisch validiert
+DEFAULT_SAIA_TIMEOUT = 1000              # Sekunden je Anfrage (Lesezeit); wie Streamlit-Secrets der Abgabeversion
+DEFAULT_SAIA_MAX_TOKENS = 32000          # Obergrenze der Antwortlänge; abgeschnittene Antworten werden verworfen
 DEFAULT_SAIA_TEMPERATURE = 0.0           # wie im Chat-Beispiel der SAIA-Doku; für Extraktion deterministischer
 DEFAULT_SAIA_RESPONSE_FORMAT = "none"    # "none" | "json_object"; response_format ist in der SAIA-Doku nicht dokumentiert
 

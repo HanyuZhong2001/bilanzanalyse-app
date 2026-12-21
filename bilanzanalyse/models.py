@@ -16,15 +16,17 @@ from .fields import ALIASES, FIELD_BY_ID, FIELD_CATALOG, FieldDef  # noqa: F401 
 # --------------------------------------------------------------------------
 # Bearbeitungsstatus eines Rohwerts (Herkunft/Prüfstand, keine Bewertung)
 # --------------------------------------------------------------------------
-STATUS_AUTO = "auto"          # automatisch extrahiert, nicht manuell geprüft
+STATUS_AUTO = "auto"          # automatisch extrahiert (Prüfstatus separat: confirmed_at)
 STATUS_MANUAL = "manuell"     # manuell geändert bzw. ergänzt
 STATUS_MISSING = "fehlt"      # nicht verfügbar
 STATUS_UNCLEAR = "unklar"     # extrahiert, aber technische Fundstelle/Zuordnung/Einheit unsicher
 STATUS_DEMO = "hinterlegt"    # hinterlegte Beispieldaten (Demofall), nicht aus PDF extrahiert
+STATUS_TABLE = "tabelle"      # aus Excel-/CSV-Vorlage importiert, nicht aus PDF extrahiert
 
 STATUS_LABELS = {
-    STATUS_AUTO: "Automatisch extrahiert – nicht manuell geprüft",
+    STATUS_AUTO: "Automatisch extrahiert (KI)",
     STATUS_DEMO: "Hinterlegte Beispieldaten – nicht aus PDF extrahiert",
+    STATUS_TABLE: "Aus Tabelle importiert (Excel/CSV) – nicht aus PDF extrahiert",
     STATUS_MANUAL: "Manuell geändert",
     STATUS_UNCLEAR: "Unklar – bitte prüfen",
     STATUS_MISSING: "Nicht verfügbar",
@@ -32,6 +34,7 @@ STATUS_LABELS = {
 STATUS_SHORT = {
     STATUS_AUTO: "automatisch",
     STATUS_DEMO: "hinterlegt",
+    STATUS_TABLE: "aus Tabelle",
     STATUS_MANUAL: "manuell geändert",
     STATUS_UNCLEAR: "unklar",
     STATUS_MISSING: "nicht verfügbar",
@@ -39,6 +42,7 @@ STATUS_SHORT = {
 STATUS_COLORS = {
     STATUS_AUTO: "#2f6fdf",
     STATUS_DEMO: "#0f7c8c",
+    STATUS_TABLE: "#5b6b2f",
     STATUS_MANUAL: "#7a3fd1",
     STATUS_UNCLEAR: "#d98c00",
     STATUS_MISSING: "#8a94a6",
@@ -74,6 +78,7 @@ MODE_DEMO = "demo"
 MODE_TEST = "test"
 MODE_FRAME_ONLY = "nur_rahmen"  # PDF gelesen, aber (noch) keine Wertextraktion
 MODE_IMPORT = "import"         # aus JSON-Datei geladen
+MODE_TABLE = "tabelle"         # Rohwerte aus Excel-/CSV-Vorlage importiert
 
 MODE_LABELS = {
     MODE_AI: "KI-Extraktion aus dem hochgeladenen PDF",
@@ -81,6 +86,7 @@ MODE_LABELS = {
     MODE_TEST: "TESTDATENSATZ (simuliert, keine echten Unternehmenszahlen)",
     MODE_FRAME_ONLY: "Nur Berichtsrahmen erkannt – noch keine Werte extrahiert",
     MODE_IMPORT: "Aus JSON-Datei geladener Analysefall",
+    MODE_TABLE: "Rohwerte aus Excel-/CSV-Vorlage importiert (keine PDF-Extraktion)",
 }
 
 # Status einer Umbuchung (Erfolgsspaltung)
@@ -100,6 +106,7 @@ class MetaField:
     source: str = "nicht erkannt"
     uncertain: bool = True
     note: str = ""
+    confirmed: bool = False          # vom Menschen ausdrücklich bestätigt bzw. entschieden
 
 
 META_KEYS = [
@@ -156,6 +163,12 @@ class ExtractedValue:
     corrected_at: Optional[str] = None
     status_before_correction: Optional[str] = None
     availability_before_correction: Optional[str] = None
+    confirmed_by: str = ""                  # Mensch: „geprüft und übernommen“ (anhand der Fundstelle)
+    confirmed_at: Optional[str] = None
+
+    @property
+    def confirmed(self) -> bool:
+        return self.confirmed_at is not None
 
     @property
     def key(self) -> str:
@@ -217,12 +230,26 @@ class Reclassification:
 
     @property
     def method_deviation(self) -> bool:
+        """Abweichung vom Regelwerk: manuelle Umbuchung, die nicht aus A nach C/D führt."""
+        from .methods import RULE_BY_ID
+
+        rule = RULE_BY_ID.get(self.rule)
+        if rule is not None:
+            return self.from_pot != rule.from_pot
         return self.from_pot != "A" or self.to_pot not in ("C", "D")
+
+
+HR_LIABILITY = "Finanzverbindlichkeit"
+HR_ASSET = "Finanzieller Vermögenswert"
 
 
 @dataclass
 class HiddenReserve:
-    """Ausdrücklich eingegebene stille Reserve (+) bzw. Last (−) auf Finanzverbindlichkeiten (O-4)."""
+    """Zusätzlich erfasstes Finanzinstrument mit stiller Reserve (+) bzw. Last (−).
+
+    Die Pflichtermittlung erfolgt aus den Anhangfeldern (`finverb_*`, `finverm_ac_*`); hier stehen nur weitere,
+    vom Menschen ergänzte Instrumente. Verbindlichkeit: Buchwert − Zeitwert; Vermögenswert: Zeitwert − Buchwert.
+    """
 
     rid: str
     year: int
@@ -231,21 +258,44 @@ class HiddenReserve:
     fair_value: Optional[float] = None
     maturity: str = "langfristig"   # langfristig / kurzfristig
     evidence: str = ""
-    active: bool = False            # nur aktive Einträge werden angesetzt (Nutzerentscheidung)
+    active: bool = True             # nur aktive Einträge werden angesetzt
     note: str = ""
+    kind: str = HR_LIABILITY
 
     @property
     def amount(self) -> Optional[float]:
         if self.book_value is None or self.fair_value is None:
             return None
+        if self.kind == HR_ASSET:
+            return self.fair_value - self.book_value
         return self.book_value - self.fair_value
 
 
 QUAL_SECTIONS = [
-    ("bilanzpolitik", "Bilanzpolitik und auffällige Sachverhalte"),
-    ("esg", "Wesentliche ESG-Aspekte"),
-    ("wuerdigung", "Zusammenfassende Würdigung und offene Fachfragen"),
+    ("bewertung", "Bewertung der Ergebnisse (Kennzahlen und ROI-Baum)"),
+    ("bilanzpolitik", "Bilanzpolitik und auffällige Sachverhalte (optional)"),
+    ("esg", "Wesentliche ESG-Aspekte (optional)"),
+    ("wuerdigung", "Offene Fachfragen (optional)"),
 ]
+QUAL_REQUIRED = "bewertung"
+
+# Freigabe nach dem Vier-Augen-Prinzip (ohne Benutzerkonten)
+WF_DRAFT = "Entwurf"
+WF_REVIEW = "in Prüfung"
+WF_RELEASED = "freigegeben"
+WF_QUERY = "Rückfrage"
+
+
+@dataclass
+class Workflow:
+    editor: str = ""                       # bearbeitende Person
+    reviewer: str = ""                     # prüfende Person
+    status: str = WF_DRAFT
+    checklist: dict[str, bool] = field(default_factory=dict)
+    query_note: str = ""                   # Rückfrage an die bearbeitende Person
+    released_fingerprint: Optional[str] = None
+    released_at: Optional[str] = None
+    history: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -268,15 +318,17 @@ class AnalysisCase:
     extraction_log: list[dict] = field(default_factory=list)
     model_used: Optional[str] = None
     usage: dict = field(default_factory=dict)
-    method_profile_id: str = "formelblatt-2026-12-10"
+    method_profile_id: str = "formelblatt-2026-12-18"
     reclassifications: list[Reclassification] = field(default_factory=list)
     hidden_reserves: list[HiddenReserve] = field(default_factory=list)
     industry_dataset: Optional[str] = None
+    industry_confirmed: bool = False       # Vergleichsbranche vom Menschen gewählt (auch „kein passender Datensatz“)
     selected_metrics: list[str] = field(default_factory=list)  # leer = Kernumfang
     qualitative: dict[str, list[dict]] = field(default_factory=dict)
     prep_notes: str = ""
     change_log: list[dict] = field(default_factory=list)
     demo_info: dict = field(default_factory=dict)
+    workflow: Workflow = field(default_factory=Workflow)
 
     # ---- Abfragen -------------------------------------------------------
     def years(self) -> list[int]:

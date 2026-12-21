@@ -84,3 +84,40 @@ Die offenen fachlichen Punkte tragen jetzt feste IDs. Sie sind in `bilanzanalyse
 - OP-F06: Formelblatt Abschn. 0 („besser/schlechter“) gegenüber neutralem Abstand (P-0002, CLAUDE.md).
 - OP-F10: Plausibilitätswarnungen mit Schwellen (Formelblatt Abschn. 7 Nr. 7) sind nicht umgesetzt.
 - OP-F01: Freigabe der Formelblatt-Abschnitte 2–7.
+
+## Vorgaben des Dozenten (18.12.2026) und Teamentscheidungen (Stand 2026-12-21)
+Die schriftlichen Vorgaben des Dozenten haben Vorrang vor früheren Regeln; danach gilt der Ablauf aus Abbildung 1 der Seminararbeit (Kap. 3.3). Die zusammengefasste Methodik steht in der App an einer Stelle (`bilanzanalyse/definitions.py`, `METHODOLOGY`).
+
+### Confirmed (Vorgabe Dozent)
+- Analysezeitraum = Geschäftsjahr des hochgeladenen Berichts (aktuell Geschäftsberichte 2025) mit Vorjahr aus demselben Bericht; kein fest eingestelltes Jahr. Der Demofall bleibt als adidas 2024 gekennzeichnet.
+- Bestandsgrößen mit Jahresendwerten, keine Durchschnittswerte (ersetzt O-3; F4 nur noch Stichtag). Der Upload eines Vorjahresberichts entfällt in der Oberfläche.
+- Eine F2-Definition im gesamten Tool; kurzfristige Finanzanlagen dürfen einbezogen werden (F2-BBk entfernt).
+- Stille Reserven/Lasten bei Finanzinstrumenten sind Pflicht der Datenaufbereitung (ersetzt O-4). Fehlende Angaben gelten als „nicht ermittelbar“, das Ergebnis wird vorläufig gekennzeichnet und nie mit 0 gleichgesetzt.
+- Im Branchenvergleich wird vermerkt, dass Branchenwerte aus anderen Geschäftsjahren stammen.
+- Kein Prompt-Protokoll erforderlich (CLAUDE.md angepasst).
+- Excel-/CSV-Upload ist eine mögliche Alternative, kein Pflichtumfang dieser Runde.
+
+### Confirmed (Team, 2026-12-21)
+- KI-Extraktion über GWDG SAIA mit `gemma-4-31b-it`, `SAIA_TIMEOUT = 1000`, `SAIA_MAX_TOKENS = 32000`.
+- F2-Nenner wie Formelblatt (einschließlich kurzfristiger Rückstellungen, Minderheitenergebnis und Dividende).
+- Stille Reserven/Lasten für Finanzverbindlichkeiten und für finanzielle Vermögenswerte zu fortgeführten Anschaffungskosten (kein Konflikt: Verbindlichkeiten Buchwert − Zeitwert, Vermögenswerte Zeitwert − Buchwert; ohne latente Steuern).
+- Werte werden vom Menschen anhand der Fundstelle bestätigt („geprüft und übernommen“); ersetzt die automatische Übernahme aus P-0001/P-0002.
+- Vier-Augen-Prinzip wie Seminararbeit Kap. 3.1/3.3: Namen, Rolle per Schalter, Status Entwurf/in Prüfung/freigegeben/Rückfrage, Prüfliste; gleiche Namen verhindern die Freigabe; PDF-Bericht nach Freigabe.
+- Interne Kennungen (O-x, OP-Fxx, Q&A-Nummern) nur unter „Details für Prüfer“.
+- Vier-Augen-Prinzip als leichte Umsetzung: Bearbeitung und Prüfung in derselben Sitzung (gemeinsam an einem Gerät) oder Übergabe per JSON-Export/-Import; keine Benutzerkonten, keine serverseitige Speicherung.
+- Schaltfläche „Testbetrieb: alle Pflichtwerte auf einmal bestätigen“ nur zum Testen; vorgesehen ist die Einzelbestätigung (Vermerk „Testbetrieb“ im Prüfvermerk).
+- Optionaler Excel-/CSV-Import über die eigene Vorlage (Batch 5); Status „aus Tabelle importiert“, ohne PDF-Beleg, Berichtsrahmen vom Menschen.
+
+### Proposed (Arbeitsregeln nach IFRS-Fachwissen, vom Team zu prüfen)
+- IAS 29 (Hyperinflation): Standardvorschlag aus B nach D (Bewertungseffekt ohne Zahlungsfluss, wie Henkel-Excel); Einzelbestätigung.
+- Wertminderungen auf AV nach C; Vorräte/Forderungen vorzeichenabhängig C/D (Formelblatt); IFRS 5 im UV, nicht im monetären UV; UKV-Restgröße im ROI-Baum; Restgrößen über ±2 Mio.
+- „Besser/schlechter als die Branche“ und grün/rot nach Arbeitshypothese, ohne Schwellen.
+- Branchenvorschlag per Stichwortregel (Textilien, chemische Erzeugnisse); der Mensch wählt und bestätigt.
+- Topf B = ausgewiesenes Finanzergebnis (Saldo) vorrangig vor Finanzerträge − Finanzaufwendungen (Henkel 2024: Zinsergebnis −12 ohne sonstiges Finanzergebnis −96 ergab A+B+C+D ≠ EBT).
+- Goodwill nur in „Immaterielle Vermögenswerte“ enthalten (z. B. Beiersdorf): Betrag aus dem Anhang erfassen; solange „nicht separat“, Ergebnis vorläufig. Stille Reserven „kein Ansatz“ (keine Instrumente bzw. Buchwert ≈ Zeitwert laut Anhang) nur mit Begründung/Fundstelle; zählt dann als begründete 0.
+- Alltagssätze als feste Textbausteine (`bilanzanalyse/laientexte.py`), Formulierungen vom Team zu überarbeiten.
+
+### Open
+- Plausibilitätswarnungen mit Schwellen: nicht Version 1.
+- Extraktionsqualität von `gemma-4-31b-it` und die neuen Anhangfelder (stille Reserven, IAS 29) sind noch nicht gegen echte Berichte 2025 getestet.
+- Branchendaten für weitere Branchen sind nicht hinterlegt.

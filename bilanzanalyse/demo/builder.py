@@ -7,8 +7,8 @@ der adidas-Bericht nicht als PDF hinterlegt ist. Der Demofall ersetzt keine PDF-
 Dokumentierte Beispielzuordnungen:
 - Umbuchungen nach den Standardregeln des Formelblatts (Abschnitt 3) mit Status „übernommen“ als
   Beispielzuordnung (entspricht Emmas Excel-Analyse).
-- Anleihen-Buch-/Zeitwerte als stille Reserven erfasst, aber NICHT angesetzt (O-4).
-- Branchendatensatz: Textilien, Bundesbank Mai 2025 (Formelblatt Abschnitt 6, O-7-Beispiel).
+- Anleihen-Buch-/Zeitwerte als Pflichtangaben zu stillen Reserven/Lasten (Vorgabe Dozent 18.12.2026, wie Excel).
+- Branchendatensatz: Textilien, Bundesbank Mai 2025 (Formelblatt Abschnitt 6, Beispielwahl).
 Soll-Kennzahlen (Referenzwerte) werden hier nicht geladen.
 """
 from __future__ import annotations
@@ -30,7 +30,6 @@ from ..models import (
     STATUS_MISSING,
     AnalysisCase,
     ExtractedValue,
-    HiddenReserve,
     SourceDocument,
     empty_meta,
 )
@@ -59,19 +58,11 @@ def build_demo_case() -> AnalysisCase:
     doc = SourceDocument("demo-csv", CSV_NAME, doc_hash, "hinterlegte Beispieldaten")
     case = AnalysisCase(case_id="demo-adidas-2024", doc_hash=doc_hash, filename=CSV_NAME, mode=MODE_DEMO, meta=meta,
                         documents=[doc], industry_dataset=DEMO_DATASET)
-    reserves: dict[tuple[int, str], dict] = {}
     for row in rows:
         src_id = row["feld_id"]
         for year in (2022, 2023, 2024):
             cell = (row.get(str(year)) or "").strip()
             quelle = row["quelle"]
-            if src_id.startswith("eurobond_"):
-                if cell:
-                    mat = "langfristig" if "_lang_" in src_id else "kurzfristig"
-                    d = reserves.setdefault((year, mat), {})
-                    d["book" if src_id.endswith("buchwert") else "fair"] = float(cell)
-                    d["src"] = quelle
-                continue
             if src_id == "umsatz_vorjahr":
                 fid, fy = "umsatz", year - 1
             else:
@@ -109,13 +100,6 @@ def build_demo_case() -> AnalysisCase:
                 v.status, v.availability = STATUS_MISSING, AV_MISSING
                 v.note = "in den hinterlegten Daten nicht erhoben" if not_collected else "kein Wert in den Rohdaten"
             case.values.append(v)
-    for (year, mat), d in sorted(reserves.items()):
-        if "book" in d and "fair" in d:
-            case.hidden_reserves.append(HiddenReserve(
-                rid=f"SR-{year}-{'L' if mat == 'langfristig' else 'K'}", year=year,
-                label=f"Eurobond {mat} (Buchwert − beizulegender Zeitwert)", book_value=d["book"], fair_value=d["fair"],
-                maturity=mat, evidence=d["src"], active=False,
-                note="Erfasst, aber im Standardprofil nicht angesetzt (O-4). Ansetzen nur als bewusste Nutzerentscheidung."))
     order = {f.field_id: i for i, f in enumerate(FIELD_BY_ID.values())}
     case.values.sort(key=lambda v: (order.get(v.field_id, 999), -(v.fiscal_year or 0)))
     propose_standard_reclasses(case, Inputs(case), [2023, 2024], origin="Beispielzuordnung Demofall (Formelblatt/Excel)",
@@ -126,7 +110,9 @@ def build_demo_case() -> AnalysisCase:
         "titel": DEMO_TITLE,
         "rohdaten": f"{CSV_NAME} (SHA-256 {doc_hash[:16]}…)",
         "hinweis": "Werte mit gedruckten Seitenangaben des adidas-Geschäftsberichts 2024; keine PDF-Extraktion. "
-                   "Umbuchungen und Branchenwahl sind dokumentierte Beispielzuordnungen; stille Reserven nicht angesetzt.",
+                   "Umbuchungen und Branchenwahl sind dokumentierte Beispielzuordnungen. Stille Reserven/Lasten der "
+                   "Anleihen sind angesetzt; für finanzielle Vermögenswerte enthalten die Beispieldaten keine Angaben "
+                   "(daher vorläufig).",
     }
     case.messages.append(("info", f"{DEMO_TITLE} geladen – ohne API-Aufruf."))
     return case

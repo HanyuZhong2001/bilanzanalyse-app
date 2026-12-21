@@ -1,7 +1,8 @@
 """Versionierter JSON-Export/-Import eines Analysefalls (ohne Schlüssel, ohne PDF-Inhalt).
 
-Schema „bilanzanalyse-fall/1“. Enthält Rohwerte mit Belegen, Korrekturen, Umbuchungsregister,
-stille Reserven, Branchenwahl, Kennzahlenauswahl und qualitative Eingaben. Ergebnisse werden beim
+Schema „bilanzanalyse-fall/1“. Enthält Rohwerte mit Belegen und Prüfstatus, Korrekturen, Umbuchungsregister,
+stille Reserven, Branchenwahl, Kennzahlenauswahl, Bewertungen und den Freigabestatus (Übergabe an die prüfende
+Person nach dem Vier-Augen-Prinzip). Ergebnisse werden beim
 Import neu berechnet (nicht aus der Datei übernommen).
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ from .models import (
     MetaField,
     Reclassification,
     SourceDocument,
+    Workflow,
     empty_meta,
 )
 
@@ -48,6 +50,7 @@ def export_case(case: AnalysisCase) -> bytes:
             "selected_metrics": case.selected_metrics, "qualitative": case.qualitative,
             "prep_notes": case.prep_notes, "change_log": case.change_log, "extraction_log": case.extraction_log,
             "model_used": case.model_used, "demo_info": case.demo_info,
+            "industry_confirmed": case.industry_confirmed, "workflow": asdict(case.workflow),
         },
     }
     return json.dumps(d, ensure_ascii=False, indent=1, default=str).encode("utf-8")
@@ -90,6 +93,9 @@ def import_case(data: bytes) -> AnalysisCase:
     case.extraction_log = list(f.get("extraction_log", []))
     case.model_used = f.get("model_used")
     case.demo_info = dict(f.get("demo_info", {}))
+    case.industry_confirmed = bool(f.get("industry_confirmed", False))
+    if isinstance(f.get("workflow"), dict):
+        case.workflow = _pick(Workflow, f["workflow"])
     case.messages.append(("info", f"Analysefall aus JSON importiert (ursprüngliche Quelle: {f.get('mode')}). "
                                   "Ergebnisse wurden neu berechnet."))
     return case

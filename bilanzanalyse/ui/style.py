@@ -46,6 +46,12 @@ table.ba-table tr.ba-sum td { font-weight:600; }
 table.ba-table tr.ba-rest td { background:#fff4e5; }
 table.ba-table tr.ba-korr td:first-child { padding-left:1.1rem; }
 table.ba-table tr.ba-hint td { color: var(--ba-muted); font-size:.8rem; }
+.ba-scroll { overflow-x:auto; }
+table.ba-table td.ba-nw { white-space:nowrap; }
+/* schmale Fenster: Seitenleiste überdeckt den Inhalt nicht dauerhaft, Inhalt nutzt die volle Breite */
+@media (max-width: 900px) {
+  .block-container { padding-left: 1rem !important; padding-right: 1rem !important; }
+}
 .ba-testbanner { background:#fff4e5; border:1px solid #f0b45a; color:#7a4a00; border-radius:10px; padding:.5rem .8rem;
   font-weight:600; margin-bottom:.6rem; }
 </style>
@@ -76,20 +82,24 @@ def test_banner(case: AnalysisCase | None) -> None:
                     'keine Extraktion aus einem PDF.</div>', unsafe_allow_html=True)
 
 
-def sidebar_header(case: AnalysisCase | None) -> None:
+def sidebar_header(case: AnalysisCase | None, steps=None) -> None:
     with st.sidebar:
         st.markdown('<div class="ba-brand">Bilanzanalyse</div>'
                     '<div class="ba-sub">Analysevorschlag zur fachlichen Prüfung</div>', unsafe_allow_html=True)
         if case is None:
-            st.markdown('<div class="ba-casebox">Kein Analysefall geöffnet.<br>Start unter „Start und Bericht“.</div>',
-                        unsafe_allow_html=True)
-        else:
-            m = case.meta
-            st.markdown(
-                '<div class="ba-casebox">'
-                f'<b>{escape(m["company"].value or "Unternehmen unklar")}</b><br>'
-                f'{escape(m["standard"].value or "?")} · {escape(m["statement_type"].value or "?")}<br>'
-                f'Geschäftsjahr: <b>{escape(m["fiscal_year"].value or "?")}</b><br>'
-                f'Einheit: {escape(case.unit_label())}<br>'
-                f'<span style="opacity:.8">{escape("Demofall – hinterlegte Beispieldaten" if case.is_demo else case.filename)}</span>'
-                '</div>', unsafe_allow_html=True)
+            st.markdown('<div class="ba-casebox">Keine Analyse geladen.<br>Start unter „Geschäftsbericht hochladen“.'
+                        '</div>', unsafe_allow_html=True)
+            return
+        m = case.meta
+        progress = ""
+        if steps:
+            progress = "<br>" + "<br>".join(f'{"✔" if s.done else "○"} {s.number} {escape(s.title)}' for s in steps)
+        st.markdown(
+            '<div class="ba-casebox">'
+            f'<b>{escape(m["company"].value or "Unternehmen unklar")}</b><br>'
+            f'{escape(m["standard"].value or "?")} · {escape(m["statement_type"].value or "?")}<br>'
+            f'Geschäftsjahr: <b>{escape(m["fiscal_year"].value or "?")}</b><br>'
+            f'Einheit: {escape(case.unit_label())}<br>'
+            f'<span style="opacity:.8">{escape("Demofall – hinterlegte Beispieldaten" if case.is_demo else case.filename)}'
+            f'</span><br>Status: <b>{escape(case.workflow.status)}</b>{progress}'
+            '</div>', unsafe_allow_html=True)

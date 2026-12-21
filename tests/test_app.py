@@ -2,8 +2,9 @@
 
 Drei Testarten (siehe docs/validierung.md):
 1. Rechenkern: deterministische Randfälle (Nenner 0, negativer Nenner, fehlende Werte, Überlappung, Dividende).
-2. Referenzvergleich: adidas 2024 gegen tests/fixtures/adidas_2024_referenzwerte.csv (Spalte „app_ohne_stille_reserven“)
-   und Henkel 2024 nur für Kennzahlen mit gleicher Definition wie die Gruppen-Excel.
+2. Referenzvergleich: adidas 2024 gegen tests/fixtures/adidas_2024_referenzwerte.csv (Spalte
+   „mit_stillen_reserven_wie_excel“, weil stille Reserven/Lasten seit der Vorgabe vom 18.12.2026 Pflicht sind; F4 als
+   Jahresendwert) und Henkel 2024 nur für Kennzahlen mit gleicher Definition wie die Gruppen-Excel.
 3. Extraktion: nur SIMULIERT (FakeClient) – prüft die Verarbeitung der API-Antwort, nicht die Qualität einer echten
    Live-Extraktion. Die Henkel-PDFs liegen außerhalb des Repositorys; Tests, die sie benötigen, werden übersprungen,
    wenn BILANZ_TEST_PDF_DIR nicht darauf zeigt.
@@ -57,12 +58,13 @@ PDF_DIR = Path(os.environ.get("BILANZ_TEST_PDF_DIR", ROOT.parents[1] / "Henkel")
 GB = PDF_DIR / "2024-geschaeftsbericht.pdf"
 JA = PDF_DIR / "2024-jahresabschluss-henkel-ag-co-kgaa.pdf"
 REF_CSV = ROOT / "tests" / "fixtures" / "adidas_2024_referenzwerte.csv"
+REF_COL = "mit_stillen_reserven_wie_excel"
 
 # Zuordnung Referenz-CSV -> App-Ergebnis
 STRUCT_KEYS = {"av": "av", "uv": "uv", "summe_aktiva": "sbs", "ek": "ek", "langfr_fk": "langfr_fk",
                "kurzfr_fk": "kurzfr_fk", "fk": "fk", "summe_passiva": "sbs_passiva"}
 METRIC_KEYS = {"F1": "eigenkapitalquote_bereinigt", "F2": "liquiditaet_2_formelblatt",
-               "F3": "schuldentilgungsfaehigkeit", "F4": "kundenziel_durchschnitt", "F5": "anlagedeckung",
+               "F3": "schuldentilgungsfaehigkeit", "F4": "kundenziel", "F5": "anlagedeckung",
                "E1": "umsatzveraenderung", "E2": "zinsaufwandsquote", "E3": "gesamtkapitalrentabilitaet",
                "E4": "umsatzrentabilitaet_vereinfacht", "E5": "umsatzrentabilitaet_bereinigt", "ROI": "roi"}
 
@@ -123,7 +125,7 @@ def henkel_case() -> AnalysisCase:
 
 # --------------------------------------------------------------------------- 2. Referenzvergleich adidas
 class AdidasReferenceTests(unittest.TestCase):
-    """Demofall adidas über denselben Rechenkern gegen die Referenz-CSV (Spalte app_ohne_stille_reserven)."""
+    """Demofall adidas über denselben Rechenkern gegen die Referenz-CSV (mit stillen Reserven wie die Excel)."""
 
     @classmethod
     def setUpClass(cls):
@@ -136,7 +138,7 @@ class AdidasReferenceTests(unittest.TestCase):
         for row in self.rows:
             if not row["id"].startswith("SB_"):
                 continue
-            y, exp = int(row["jahr"]), float(row["app_ohne_stille_reserven"])
+            y, exp = int(row["jahr"]), float(row[REF_COL])
             got = getattr(self.res.structures[y], STRUCT_KEYS[row["kennzahl"]])
             self.assertIsNotNone(got, row)
             self.assertLessEqual(abs(got - exp), 1.0, f"{row['kennzahl']} {y}: {got} vs {exp}")
@@ -147,7 +149,7 @@ class AdidasReferenceTests(unittest.TestCase):
         n = 0
         for row in self.rows:
             y = int(row["jahr"])
-            exp = float(row["app_ohne_stille_reserven"])
+            exp = float(row[REF_COL])
             if row["id"] in ("GuV_A", "GuV_B", "GuV_C", "GuV_D"):
                 self.assertLessEqual(abs(self.res.splits[y].pots[row["kennzahl"]] - exp), 1.0, row)
                 n += 1
@@ -159,14 +161,33 @@ class AdidasReferenceTests(unittest.TestCase):
     def test_core_metrics(self):
         n = 0
         for row in self.rows:
-            if row["id"] not in METRIC_KEYS:
+            if row["id"] not in METRIC_KEYS or row["id"] == "F4":  # F4 der Referenz ist ein Durchschnittswert
                 continue
-            y, exp = int(row["jahr"]), float(row["app_ohne_stille_reserven"])
+            y, exp = int(row["jahr"]), float(row[REF_COL])
             m = self.res.metric(METRIC_KEYS[row["id"]], y)
             self.assertTrue(m.available, f"{row['id']} {y}: {m.reason}")
             self.assertAlmostEqual(m.value, exp, delta=5e-6, msg=f"{row['id']} {y}")
             n += 1
-        self.assertEqual(n, 22)
+        self.assertEqual(n, 20)
+
+    def test_f4_year_end_value(self):
+        """Vorgabe 18.12.2026: Kundenziel mit Jahresendwert, kein Durchschnitt."""
+        for y, ford, ums in ((2023, 1906, 21427), (2024, 2413, 23683)):
+            m = self.res.metric("kundenziel", y)
+            self.assertTrue(m.available, m.reason)
+            self.assertAlmostEqual(m.value, ford / ums, delta=1e-9)
+        self.assertEqual(round(self.res.metric("kundenziel", 2024).value * 100, 2), 10.19)
+        from bilanzanalyse.calc.ratios import METRIC_BY_ID
+
+        self.assertNotIn("kundenziel_durchschnitt", METRIC_BY_ID)
+        self.assertNotIn("liquiditaet_2_bbk_naehe", METRIC_BY_ID)
+        self.assertEqual([m.code for m in METRIC_BY_ID.values()].count("F2"), 1)
+
+    def test_hidden_reserves_mandatory(self):
+        s = self.res.structures[2024]
+        self.assertEqual(s.reserves_long, 147.0)   # 1889 − 1742
+        self.assertEqual(s.reserves_short, -3.0)   # 499 − 502 (stille Last)
+        self.assertIn("Finanzielle Vermögenswerte (fortgeführte AK)", s.reserves_open)  # keine Angaben -> vorläufig
 
     def test_all_controls_fulfilled(self):
         bad = [c.name for c in self.res.all_controls() if c.state == "nicht erfüllt"]
@@ -175,9 +196,9 @@ class AdidasReferenceTests(unittest.TestCase):
     def test_targets_from_assignment(self):
         s, sp = self.res.structures[2024], self.res.splits[2024]
         self.assertEqual(round(s.sbs), 18108)
-        self.assertEqual(round(s.ek), 2895)
+        self.assertEqual(round(s.ek), 3039)        # 2895 + stille Reserven Anleihen 147 − 3
         self.assertEqual([round(sp.pots[p]) for p in "ABCD"], [1124, -216, -52, 265])
-        self.assertEqual(round(self.res.metric("eigenkapitalquote_bereinigt", 2024).value * 100, 2), 15.99)
+        self.assertEqual(round(self.res.metric("eigenkapitalquote_bereinigt", 2024).value * 100, 2), 16.78)
         self.assertEqual(round(self.res.metric("roi", 2024).value * 100, 2), 6.21)
 
     def test_planned_metrics_only_in_catalog(self):
@@ -207,14 +228,15 @@ class HenkelReferenceTests(unittest.TestCase):
         self.assertEqual(round(s.av), 8128)           # Excel 8129: +1 Rundungsausgleich auf Sachanlagen
         self.assertEqual(round(s.uv), 11031)
         self.assertEqual(round(s.sbs), 19159)
-        self.assertEqual(round(s.ek), 4840)           # Excel 4954 = 4840 + stille Reserven Anleihen 114 (O-4)
+        self.assertEqual(round(s.ek), 4840)           # Excel 4954 = 4840 + stille Reserven Anleihen 114 (hier nicht erfasst)
+        self.assertTrue(s.reserves_open)              # fehlende Angaben -> nicht ermittelbar, nicht 0
         self.assertEqual(round(s.langfr_fk), 4356)
         self.assertEqual(round(s.kurzfr_fk), 9964)
         self.assertEqual(round(s.sbs_passiva), 19160)
 
     def test_same_definition_metrics(self):
         excel = {"umsatzveraenderung": 1.003346657990146, "zinsaufwandsquote": 0.00523487445566571,
-                 "umsatzrentabilitaet_vereinfacht": 0.12614657648475863, "kundenziel_stichtag": 0.16353191883628276}
+                 "umsatzrentabilitaet_vereinfacht": 0.12614657648475863, "kundenziel": 0.16353191883628276}
         for mid, exp in excel.items():
             m = self.res.metric(mid, 2024)
             self.assertTrue(m.available, f"{mid}: {m.reason}")
@@ -345,9 +367,11 @@ class ExportTests(unittest.TestCase):
         text = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(data)).pages).split())
         for needle in ("Demofall adidas 2024", "Strukturbilanz", "Erfolgsspaltung", "Umbuchungsregister",
                        "ROI-Kennzahlensystem", "Branchenvergleich", "Rohdaten mit Quellen", "kein Kreditvotum",
-                       "Überleitung", "Würdigung", "15,99 %", "6,21 %", "Prozentpunkte", "Größe"):
+                       "Überleitung", "Würdigung", "16,78 %", "6,21 %", "Prozentpunkte", "Größe",
+                       "Stille Reserven und Lasten", "Methodik und bewusste Entscheidungen", "Vier-Augen-Prinzip",
+                       "Jahresendwerte", "In Alltagssprache"):
             self.assertIn(needle, text)
-        for bad in ("↑", "↓", "⚠", "■"):
+        for bad in ("↑", "↓", "⚠", "■", "O-4", "O-7", "OP-F"):
             self.assertNotIn(bad, text)
 
     def test_pdf_test_dataset(self):
@@ -515,32 +539,277 @@ class HenkelPdfTests(unittest.TestCase):
 
 # --------------------------------------------------------------------------- Streamlit-Sitzung
 class StreamlitSessionTests(unittest.TestCase):
-    def test_demo_on_first_open_navigation_and_separation(self):
+    def test_no_demo_without_button_and_case_survives_reruns(self):
         from streamlit.testing.v1 import AppTest
 
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
         self.assertFalse(at.exception)
-        case = at.session_state["analysis_case"]
-        self.assertEqual(case.mode, MODE_DEMO)
-        self.assertTrue(any("Demofall adidas 2024 – hinterlegte Beispieldaten" in m.value for m in at.markdown))
+        self.assertNotIn("analysis_case", at.session_state)  # kein automatischer Demofall
+        self.assertTrue(any("Keine Analyse geladen" in m.value for m in at.info))
+        # eigener (nicht-Demo-)Fall bleibt über weitere Durchläufe erhalten (Seitenwechsel = Rerun derselben Sitzung)
+        at.session_state["analysis_case"] = build_test_case()
+        own = at.session_state["analysis_case"]
+        for _ in range(3):
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertIs(at.session_state["analysis_case"], own)
+            self.assertNotEqual(at.session_state["analysis_case"].mode, MODE_DEMO)
+        # Demofall nur per Button
+        at.button(key="btn_demo").click().run()
+        self.assertEqual(at.session_state["analysis_case"].mode, MODE_DEMO)
+        # zweite Sitzung unabhängig und leer
+        other = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+        self.assertNotIn("analysis_case", other.session_state)
 
+    def test_all_pages_render_for_demo_and_own_case(self):
+        from streamlit.testing.v1 import AppTest
+
+        for case in (build_demo_case(), build_test_case()):
+            drv = AppTest.from_file(str(ROOT / "tests" / "page_driver.py"), default_timeout=60)
+            drv.session_state["analysis_case"] = case
+            for key in ["report", "data", "structure", "split", "industry", "metrics", "roi", "qual", "review",
+                        "export"]:
+                drv.session_state["_test_page"] = key
+                drv.run()
+                self.assertFalse(drv.exception, f"Fehler auf Seite {key}: {drv.exception}")
+                self.assertIs(drv.session_state["analysis_case"], case)
+
+    def test_qual_entry_and_pdf_only_after_release(self):
+        from streamlit.testing.v1 import AppTest
+
+        case = build_test_case()
         drv = AppTest.from_file(str(ROOT / "tests" / "page_driver.py"), default_timeout=60)
         drv.session_state["analysis_case"] = case
-        for key in ["data", "structure", "split", "overview", "metrics", "roi", "industry", "qual", "export", "report"]:
-            drv.session_state["_test_page"] = key
-            drv.run()
-            self.assertFalse(drv.exception, f"Fehler auf Seite {key}: {drv.exception}")
-            self.assertIs(drv.session_state["analysis_case"], case)
+        drv.session_state["_test_page"] = "qual"
+        drv.run()
+        drv.text_area[0].input("Eigenkapitalquote gestiegen.")
+        next(b for b in drv.button if b.label == "Eintrag hinzufügen").click()
+        drv.run()
+        self.assertFalse(drv.exception)
+        self.assertEqual(case.qualitative["bewertung"][0]["Aussage"], "Eigenkapitalquote gestiegen.")
+        drv.session_state["_test_page"] = "export"
+        drv.run()
+        self.assertFalse(drv.exception)
+        self.assertTrue(any("nach der Freigabe" in m.value for m in drv.info))
 
-        # Eigener Bericht: getrennter, leerer Fall (keine adidas-Werte)
-        at.button(key="btn_own").click().run()
-        self.assertFalse(at.exception)
-        self.assertIsNone(at.session_state["analysis_case"] if "analysis_case" in at.session_state else None)
-        # zweite Sitzung unabhängig
-        other = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
-        self.assertEqual(other.session_state["analysis_case"].mode, MODE_DEMO)
-        self.assertIsNot(other.session_state["analysis_case"], case)
+
+# --------------------------------------------------------------------------- Ablauf und Pflichtregeln
+def _ready_case():
+    """Testdatensatz, der die Schritte 1–4 erfüllt."""
+    from bilanzanalyse.workflow import confirm_values, values_to_confirm
+
+    case = build_test_case()
+    confirm_values(case, values_to_confirm(case), "Anna")
+    for rc in case.reclassifications:
+        rc.status = RC_ACCEPTED
+    case.industry_confirmed = True
+    case.qualitative["bewertung"] = [{"Aussage": "Bewertung", "Status": "Bewertung"}]
+    case.workflow.editor = "Anna"
+    return case
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_four_eyes_release_and_reset(self):
+        from bilanzanalyse import workflow as wf
+
+        case = _ready_case()
+        res = analyze(case)
+        self.assertEqual(wf.ready_for_review(case, res), [])
+        self.assertIsNone(wf.submit(case, res, "Anna"))
+        checks = {k: True for k, _ in wf.checklist_items(case, res)}
+        self.assertIn("identisch", wf.release(case, res, " anna ", checks))           # gleicher Name
+        self.assertIn("Prüfliste", wf.release(case, res, "Ben", {**checks, "branche": False}))
+        self.assertIsNone(wf.release(case, res, "Ben", checks))
+        self.assertEqual(case.workflow.status, "freigegeben")
+        self.assertFalse(wf.sync_release(case))
+        apply_correction(case, case.get("umsatz", 2025), 1199.0, "Test")             # Änderung nach Freigabe
+        self.assertTrue(wf.sync_release(case))
+        self.assertEqual(case.workflow.status, "Entwurf")
+
+    def test_query_back_and_incomplete_submit(self):
+        from bilanzanalyse import workflow as wf
+
+        case = build_test_case()
+        res = analyze(case)
+        self.assertIn("Noch nicht vollständig", wf.submit(case, res, "Anna"))
+        case = _ready_case()
+        res = analyze(case)
+        wf.submit(case, res, "Anna")
+        self.assertIn("formulieren", wf.send_back(case, "Ben", " "))
+        self.assertIsNone(wf.send_back(case, "Ben", "Bitte Branche prüfen"))
+        self.assertEqual(case.workflow.status, "Rückfrage")
+
+    def test_frame_conflict_blocks(self):
+        from bilanzanalyse.workflow import frame_blockers
+
+        case = build_test_case()
+        self.assertEqual(frame_blockers(case), [])
+        pl = case.meta["pl_method"]
+        pl.value, pl.uncertain, pl.note = "Gesamtkostenverfahren", True, "Heuristik: 'Umsatzkostenverfahren', KI: ..."
+        self.assertTrue(any("GuV-Verfahren" in b for b in frame_blockers(case)))
+        pl.confirmed = True
+        self.assertEqual(frame_blockers(case), [])
+
+    def test_reserves_not_applicable_vs_missing(self):
+        case = henkel_case()
+        for y in (2023, 2024):
+            for fid in ("finverb_lang_buchwert", "finverb_lang_zeitwert"):
+                case.values.append(ExtractedValue(fid, y, value_original={"finverb_lang_buchwert": 3000.0,
+                                                                          "finverb_lang_zeitwert": 2886.0}[fid],
+                                                  status=STATUS_MANUAL, unit="Mio.", currency="EUR"))
+            for fid in ("finverb_kurz_buchwert", "finverb_kurz_zeitwert"):
+                case.values.append(ExtractedValue(fid, y, availability=AV_NOT_SEPARATE, status=STATUS_MANUAL))
+        res = analyze(case)
+        s = res.structures[2024]
+        self.assertEqual(s.reserves_long, 114.0)
+        self.assertEqual(round(s.ek), 4954)                         # wie Henkel-Excel
+        self.assertEqual(s.reserves_open, ["Finanzielle Vermögenswerte (fortgeführte AK)"])
+        for y in (2023, 2024):
+            for fid in ("finverm_ac_buchwert", "finverm_ac_zeitwert"):
+                case.values.append(ExtractedValue(fid, y, availability=AV_NOT_APPLICABLE, status=STATUS_MANUAL,
+                                                  note="IFRS 7.29: Buchwert ≈ Zeitwert"))
+        s = analyze(case).structures[2024]
+        self.assertEqual(s.reserves_open, [])
+        self.assertFalse([c for c in s.controls if c.ok is False])
+
+    def test_asset_reserve_increases_av_and_ek(self):
+        case = henkel_case()
+        for fid, v in (("finverm_ac_buchwert", 100.0), ("finverm_ac_zeitwert", 130.0)):
+            case.values.append(ExtractedValue(fid, 2024, value_original=v, status=STATUS_MANUAL, unit="Mio.",
+                                              currency="EUR"))
+        base = analyze(henkel_case()).structures[2024]
+        s = analyze(case).structures[2024]
+        self.assertEqual(s.av - base.av, 30.0)
+        self.assertEqual(s.ek - base.ek, 30.0)
+        self.assertTrue(all(c.ok is not False for c in s.controls))
+
+    def test_hyperinflation_rule_b_to_d(self):
+        case = henkel_case()
+        case.values.append(ExtractedValue("ergebnis_hyperinflation", 2024, value_original=-46.0, status=STATUS_MANUAL,
+                                          unit="Mio.", currency="EUR"))
+        from bilanzanalyse.calc.split import propose_standard_reclasses
+
+        propose_standard_reclasses(case, Inputs(case), [2024])
+        rc = next(r for r in case.reclassifications if r.rule == "R-D-HYPER")
+        self.assertEqual((rc.from_pot, rc.to_pot, rc.status), ("B", "D", RC_PROPOSED))
+        rc.status = RC_ACCEPTED
+        sp = analyze(case).splits[2024]
+        self.assertEqual(sp.pots["B"], -62.0)     # −108 + 46 (wie Henkel-Excel)
+        self.assertEqual(sp.pots["D"], -46.0)
+        self.assertEqual(sp.deviations, [])      # Standardregel, keine Methodenabweichung
+
+    def test_b_uses_reported_financial_result(self):
+        """Henkel: Zinserträge − Zinsaufwendungen (−12) ohne sonstiges Finanzergebnis (−96) ergab A+B+C+D ≠ EBT."""
+        case = henkel_case()
+        for fid, v23, v24 in (("finanzertraege", 73.0, 101.0), ("finanzaufwendungen", 106.0, 113.0),
+                              ("finanzergebnis", -122.0, -108.0)):
+            _set(case, fid, 2023, v23)
+            _set(case, fid, 2024, v24)
+        sp = analyze(case).splits[2024]
+        self.assertEqual(sp.b_reported, -108.0)
+        self.assertIn("Differenz -96", sp.b_source)
+        ctl = [c for c in sp.controls if c.name.startswith("A + B")]
+        self.assertTrue(ctl and ctl[0].ok)
+        _set(case, "finanzergebnis", 2024, None)                    # ohne Saldo: Einzelwerte
+        self.assertEqual(analyze(case).splits[2024].b_reported, -12.0)
+
+    def test_goodwill_not_separate_is_provisional(self):
+        from bilanzanalyse.workflow import provisional_reasons
+
+        case = henkel_case()
+        gw = case.get("goodwill", 2024)
+        gw.value_original, gw.availability = None, AV_NOT_SEPARATE
+        res = analyze(case)
+        self.assertEqual(res.goodwill_open(), [2024])
+        self.assertTrue(any("Goodwill" in r for r in provisional_reasons(case, res)))
+
+    def test_industry_judgement_and_suggestion(self):
+        from bilanzanalyse.industry import compare, suggest_dataset, year_note
+
+        self.assertEqual(suggest_dataset("Beiersdorf AG", [])[0], "bbk-2026-05-chemie-ge50")
+        self.assertEqual(suggest_dataset("Henkel AG & Co. KGaA", [])[0], "bbk-2026-05-chemie-ge50")
+        self.assertIsNone(suggest_dataset("Muster Bank AG", ["Kreditgeschäft"])[0])
+        res = analyze(build_demo_case())
+        comps = {c.metric_id: c for c in compare(res, "bbk-2026-05-textil-ge50") if c.year == 2024}
+        self.assertEqual(len([c for c in comps.values() if c.kennzahl == "F2"]), 1)
+        self.assertEqual(comps["kundenziel"].judgement, "schlechter als die Branche")  # 10,19 % > Branche, Hypothese ↓
+        self.assertIn("anderen Geschäftsjahr", year_note(res, "bbk-2026-05-textil-ge50"))
+
+    def test_lay_sentence_uses_report_values(self):
+        from bilanzanalyse.laientexte import GREEN, lay_view
+
+        res = analyze(build_demo_case())
+        lv = lay_view("eigenkapitalquote_bereinigt", res, "adidas AG")
+        self.assertEqual(lv.tendency, "verbessert")
+        self.assertEqual(lv.color, GREEN)
+        self.assertIn("16,78 %", lv.sentence)
+        self.assertIn("14,96 %", lv.sentence)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TableImportTests(unittest.TestCase):
+    """Optionaler Excel-/CSV-Import (Batch 5): gleiche Ergebnisse wie der Demofall, PDF-Weg unverändert."""
+
+    def _demo_table(self) -> "pd.DataFrame":
+        import pandas as pd
+        from bilanzanalyse.table_import import template_frame
+
+        demo = build_demo_case()
+        df = template_frame((2023, 2024))
+        for i, fid in enumerate(df["feld_id"]):
+            for y in (2023, 2024):
+                v = demo.get(fid, y)
+                if v is not None and v.effective_value is not None:
+                    df.loc[i, str(y)] = f"{v.effective_value:.3f}".replace(".", ",")
+                    if v.unit == "Mio. Stück":
+                        df.loc[i, "einheit"] = "Mio. Stück"
+        return df
+
+    def _check(self, case):
+        from bilanzanalyse.models import MODE_TABLE, STATUS_TABLE
+
+        self.assertEqual(case.mode, MODE_TABLE)
+        self.assertTrue(any(v.status == STATUS_TABLE for v in case.values))
+        self.assertEqual(case.meta["fiscal_year"].value, "2024")
+        for key, val in (("company", "adidas AG"), ("standard", "IFRS"), ("statement_type", "Konzernabschluss"),
+                         ("pl_method", "Umsatzkostenverfahren")):
+            case.meta[key].value, case.meta[key].confirmed = val, True
+        for k in ("fiscal_year", "currency", "unit"):
+            case.meta[k].confirmed = True
+        for rc in case.reclassifications:
+            rc.status = RC_ACCEPTED
+        ref, res = analyze(build_demo_case()), analyze(case)
+        for mid in ref.metrics:
+            a, b = ref.metric(mid, 2024), res.metric(mid, 2024)
+            if a is not None and a.value is not None:
+                self.assertAlmostEqual(a.value, b.value, places=9, msg=mid)
+
+    def test_csv_roundtrip_matches_demo(self):
+        from bilanzanalyse.table_import import import_table
+
+        data = self._demo_table().to_csv(sep=";", index=False).encode("utf-8-sig")
+        self._check(import_table(data, "werte.csv").case)
+
+    def test_xlsx_roundtrip_and_cells(self):
+        import io
+
+        import pandas as pd
+        from bilanzanalyse.table_import import TableProblem, import_table
+
+        df = self._demo_table()
+        df.loc[len(df)] = {"feld_id": "gibt_es_nicht", "2023": "1", "2024": "2"}
+        buf = io.BytesIO()
+        df.to_excel(buf, sheet_name="Werte", index=False)
+        out = import_table(buf.getvalue(), "werte.xlsx")
+        self.assertTrue(any("gibt_es_nicht" in w for w in out.warnings))
+        self._check(out.case)
+        small = "feld_id;2024;einheit\numsatz;1.234,5;Mio. EUR\ngoodwill;nicht separat;Mio. EUR\numsatzkosten;;Mio. EUR\n"
+        c = import_table(small.encode(), "k.csv").case
+        self.assertEqual(c.get("umsatz", 2024).value_original, 1234.5)
+        self.assertEqual(c.get("goodwill", 2024).availability, AV_NOT_SEPARATE)
+        self.assertIsNone(c.get("umsatzkosten", 2024).effective_value)          # leer = fehlt, nicht 0
+        with self.assertRaises(TableProblem):
+            import_table(b"a;b\n1;2\n", "x.csv")

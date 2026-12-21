@@ -21,13 +21,15 @@ from reportlab.platypus import CondPageBreak, Paragraph, SimpleDocTemplate, Spac
 from .calc.engine import AnalysisResult, analyze
 from .calc.ratios import METRIC_BY_ID, PLANNED
 from .fields import extraction_fields
-from .fmt import amount, metric_change, metric_value, node_value, tendency
-from .industry import compare, distance_text, load_datasets
+from .fmt import amount, metric_change, metric_value, node_value
+from .industry import compare, distance_text, load_datasets, year_note
+from .laientexte import TEXT_STATUS, lay_view
 from .methods import POT_LABELS, POT_NOTE
 from .models import (
     AVAILABILITY_LABELS,
     MODE_DEMO,
     MODE_LABELS,
+    MODE_TABLE,
     MODE_TEST,
     QUAL_SECTIONS,
     STATUS_COLORS,
@@ -36,7 +38,8 @@ from .models import (
     STATUS_UNCLEAR,
     AnalysisCase,
 )
-from .definitions import OPEN_POINTS
+from .definitions import METHODOLOGY, OPEN_POINTS
+from .workflow import checklist_items, provisional_reasons, unconfirmed, values_to_confirm
 from .summary import summary_lines
 from .trace import build_trace
 
@@ -147,8 +150,11 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.8 * cm, rightMargin=1.8 * cm, topMargin=1.6 * cm,
                             bottomMargin=1.7 * cm, title="Bilanzanalyse – Analysebericht", author="Bilanzanalyse-App",
                             subject=case.meta["company"].value or "Analysefall")
-    provisional = res.open_reclass_count() > 0
+    reasons = provisional_reasons(case, res)
+    provisional = bool(reasons)
+    wf = case.workflow
     doc._ba_footer = ("Bilanzanalyse – Analysevorschlag zur fachlichen Prüfung" + (" – VORLÄUFIG" if provisional else "")
+                      + f" – Status: {wf.status}"
                       + (" – DEMOFALL (hinterlegte Beispieldaten)" if case.mode == MODE_DEMO else "")
                       + " – kein Kreditvotum")
     W = A4[0] - 3.6 * cm
@@ -165,13 +171,19 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     if case.mode == MODE_DEMO:
         ap(_p("Demofall adidas 2024 – hinterlegte Beispieldaten. Die Werte wurden nicht aus einem PDF extrahiert; "
               "Umbuchungen und Branchenwahl sind dokumentierte Beispielzuordnungen.", "warn"))
+    if case.mode == MODE_TABLE:
+        ap(_p("Rohwerte aus einer Excel-/CSV-Vorlage importiert (keine PDF-Extraktion, keine Originalbelege aus dem "
+              "Bericht).", "warn"))
     if case.mode == MODE_TEST:
         ap(_p("ACHTUNG: SIMULIERTER TESTDATENSATZ eines fiktiven Unternehmens – keine echten Zahlen.", "warn"))
     if provisional:
-        ap(_p(f"VORLÄUFIG: {res.open_reclass_count()} Umbuchungsvorschläge sind noch nicht entschieden.", "warn"))
+        ap(_p("VORLÄUFIG: " + "; ".join(reasons) + ".", "warn"))
+    ap(_p(f"Freigabe (Vier-Augen-Prinzip): Status {wf.status} · bearbeitende Person {wf.editor or '–'} · prüfende "
+          f"Person {wf.reviewer or '–'}" + (f" · freigegeben am {wf.released_at[:16].replace('T', ' ')}"
+                                            if wf.released_at else "") + ".", "body"))
     ap(_p("Dieser Bericht ist ein Analysevorschlag zur fachlichen Prüfung aus Kreditgebersicht. Er enthält keinen "
-          "Kreditscore und kein Kreditvotum. Automatisch extrahierte Werte sind nicht manuell geprüft; die technische "
-          "Fundstellenprüfung ersetzt keine fachliche Prüfung.", "body"))
+          "Kreditscore und kein Kreditvotum. Die technische Fundstellenprüfung ersetzt keine fachliche Prüfung. Alle "
+          "Bilanzgrößen sind Jahresendwerte (keine Durchschnittswerte).", "body"))
     ap(_p(f"Methodenprofil: {res.profile.name} (Formelversion {res.profile.formula_version}). {res.profile.status_note}"))
 
     # ---------------- 1 Rahmen ----------------
@@ -193,8 +205,10 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
         ap(_p(f"Extraktion: {len(case.extraction_log)} Stufenläufe, Provider {info0.get('provider', '–')}"
               f" ({info0.get('base_url', '–')}), Modell {case.model_used or '–'}, Prompt "
               f"{info0.get('prompt_version', '–')}" + (f", Format {info0['format_version']}" if info0.get(
-                  "format_version") else "") + ". Extrahierte Werte wurden automatisch übernommen und sind nicht "
-              "manuell geprüft, sofern nicht als korrigiert gekennzeichnet."))
+                  "format_version") else "") + "."))
+    todo = values_to_confirm(case)
+    ap(_p(f"Prüfstatus: {len(todo) - len(unconfirmed(case))} von {len(todo)} Pflichtwerten wurden vom Menschen anhand der "
+          "Fundstelle geprüft und übernommen."))
 
     # ---------------- 2 Zusammenfassung ----------------
     ap(_p("2. Beschreibende Zusammenfassung (regelbasiert)", "h2"))
@@ -226,13 +240,13 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
             ap(_p(f"Hinweis: {n}"))
         for k, why in s.missing.items():
             ap(_p(f"{k} {y} nicht berechenbar: {why}"))
-    if case.hidden_reserves:
-        ap(_p("Stille Reserven (nur Nutzereingabe, O-4)", "h3"))
-        rows = [["ID", "Jahr", "Bezeichnung", "Buchwert", "Zeitwert", "Betrag", "angesetzt"]]
-        for h in case.hidden_reserves:
-            rows.append([h.rid, str(h.year), h.label, amount(h.book_value), amount(h.fair_value), amount(h.amount),
-                         "ja" if h.active else "nein"])
-        ap(_table(rows, [1.8 * cm, 1.2 * cm, W - 11 * cm, 2 * cm, 2 * cm, 2 * cm, 2 * cm]))
+    ap(_p("Stille Reserven und Lasten bei Finanzinstrumenten (Pflichtschritt)", "h3"))
+    rows = [["Jahr", "Gruppe", "Buchwert", "Zeitwert", "Reserve/Last", "Status / Hinweis"]]
+    for y in years:
+        for it in res.structures[y].reserve_items:
+            rows.append([str(y), it.label, amount(it.book), amount(it.fair),
+                         amount(it.amount) if it.amount is not None else "–", f"{it.state}. {it.note}"])
+    ap(_table(rows, [1.1 * cm, 5 * cm, 1.8 * cm, 1.8 * cm, 2 * cm, W - 11.7 * cm]))
     ap(_p("Kontrollen", "h3"))
     ap(_controls([c for y in years for c in res.structures[y].controls], W))
 
@@ -272,15 +286,28 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     ap(CondPageBreak(6 * cm))
     ap(_p("5. Kennzahlen und Zeitvergleich", "h2"))
     ap(_p("Quoten in %, Veränderungen in Prozentpunkten (PP), E1 als Faktor. „(!)“ = nicht wie üblich interpretierbar. "
-          "„Richtung“ bezieht sich nur rechnerisch auf die Arbeitshypothese und ist kein Urteil."))
-    rows = [["Kennung", "Kennzahl", *ycols, "Veränderung", "Hypothese", "Richtung"]]
+          "Zeitvergleich und Branchenvergleich nach der Arbeitshypothese (grün = verbessert bzw. besser als die Branche, "
+          "rot = das Gegenteil). Alle Bilanzgrößen als Jahresendwerte, keine Durchschnittswerte."))
+    comps = {c.metric_id: c for c in compare(res, case.industry_dataset) if c.year == res.t}
+    rows = [["Kennung", "Kennzahl", *ycols, "Veränderung", "Zeitvergleich", "Branche"]]
+    extra = []
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
         cur, prev = res.metric(mid, res.t), res.metric(mid, res.t1) if res.t1 else None
+        lv = lay_view(mid, res, case.meta["company"].value or "", comps.get(mid))
         rows.append([md.code, md.name, *[metric_value(res.metric(mid, y), short=True) for y in years],
-                     metric_change(cur, prev), md.hypothesis, tendency(cur, prev, md.hypothesis)])
-    fixed = 1.4 * cm + 2.4 * cm + 1.6 * cm + 3.2 * cm + 2.2 * cm * len(years)
-    ap(_table(rows, [1.4 * cm, W - fixed] + [2.2 * cm] * len(years) + [2.4 * cm, 1.6 * cm, 3.2 * cm]))
+                     metric_change(cur, prev), lv.tendency, lv.branch_judgement or "–"])
+        r = len(rows) - 1
+        extra += [("TEXTCOLOR", (3 + len(years), r), (3 + len(years), r), colors.HexColor(lv.color)),
+                  ("TEXTCOLOR", (4 + len(years), r), (4 + len(years), r), colors.HexColor(lv.branch_color))]
+    fixed = 1.4 * cm + 2.4 * cm + 2.6 * cm + 3.4 * cm + 2.2 * cm * len(years)
+    ap(_table(rows, [1.4 * cm, W - fixed] + [2.2 * cm] * len(years) + [2.4 * cm, 2.6 * cm, 3.4 * cm], extra=extra))
+    ap(_p("In Alltagssprache", "h3"))
+    for mid in res.selected:
+        md = METRIC_BY_ID[mid]
+        ap(_p(f"{md.code} {md.name}: " + lay_view(mid, res, case.meta["company"].value or "", comps.get(mid)).sentence,
+              "body"))
+    ap(_p(f"Textbausteine: {TEXT_STATUS}; ohne KI aus den Werten des Berichts gebildet."))
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
         ap(CondPageBreak(3.5 * cm))
@@ -305,8 +332,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
             ap(_table(trows, [3.6 * cm, W - 3.6 * cm - 2.2 * cm * len(years) - 3.6 * cm] + [2.2 * cm] * len(years)
                       + [3.6 * cm]))
         if tv.open_points:
-            ap(_p("Offene fachliche Fragen: " + "; ".join(f"{o.point_id} {o.title}" for o in tv.open_points)
-                  + " (siehe Abschnitt 12)."))
+            ap(_p("Hinweise für Prüfer: " + "; ".join(o.title for o in tv.open_points) + " (siehe Abschnitt 12)."))
     ap(_p(f"Formelversion {res.profile.formula_version}, Profil {res.profile.profile_id}. Rohwerte mit Quelle und Beleg "
           "stehen in Abschnitt 9."))
 
@@ -348,22 +374,28 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
         ap(_p(f"Datensatz: {ds.label}. {m['publikation']}, Ausgabe {m['ausgabe']}, {m['seite_tabelle']}; Branche "
               f"{m['branche']} ({m['wz_code']}), {m['groessenklasse']}, {m['rechtsform']}, {m['statistik']}, Datenbasis "
               f"{m['datenbasis']}. Prüfstatus: {m['pruefstatus']}. {m['pruefnotiz']} Quelle: {m['quelle_url']}"))
-        rows = [["Kurskennzahl", "Unternehmen", "Branche", "Branchenjahr", "Abstand", "Wichtigste Einschränkung"]]
+        note = year_note(res, case.industry_dataset)
+        if note:
+            ap(_p(note, "warn"))
+        if not case.industry_confirmed:
+            ap(_p("Die Vergleichsbranche ist noch nicht vom Menschen bestätigt.", "warn"))
+        rows = [["Kurskennzahl", "Unternehmen", "Branche", "Branchenjahr", "Abstand", "Vergleich", "Wichtigste Einschränkung"]]
         for c in compare(res, case.industry_dataset):
             if c.year != res.t:
                 continue
             md = METRIC_BY_ID[c.metric_id]
             rows.append([f"{md.code} {md.name}", metric_value(c.company, short=True),
                          (c.ref.printed + (" %" if c.ref.unit == "%" else "")) if c.ref else "nicht verfügbar",
-                         str(c.ref.year) if c.ref else "–", distance_text(c), c.limits[0] if c.limits else ""])
-        ap(_table(rows, [4.4 * cm, 2.2 * cm, 1.8 * cm, 1.6 * cm, 2 * cm, W - 12 * cm]))
-        ap(_p("Abstand = Unternehmen − Branche, rein rechnerisch, ohne Urteil. Bundesbank-Werte beruhen auf "
-              "HGB-Einzelabschlüssen deutscher Unternehmen (gewogene Durchschnitte); das Unternehmen berichtet einen "
-              "IFRS-Konzernabschluss."))
+                         str(c.ref.year) if c.ref else "–", distance_text(c), c.judgement or "–",
+                         c.limits[0] if c.limits else ""])
+        ap(_table(rows, [3.8 * cm, 2 * cm, 1.6 * cm, 1.5 * cm, 1.7 * cm, 2.4 * cm, W - 13 * cm]))
+        ap(_p("Abstand = Unternehmen − Branche; „besser/schlechter“ nach der Arbeitshypothese der Kennzahl, ohne Schwellen. "
+              "Bundesbank-Werte beruhen auf HGB-Einzelabschlüssen deutscher Unternehmen (gewogene Durchschnitte); das "
+              "Unternehmen berichtet einen IFRS-Konzernabschluss."))
 
     # ---------------- 8 Qualitativ ----------------
     ap(CondPageBreak(5 * cm))
-    ap(_p("8. Qualitative Würdigung (menschliche Eingaben)", "h2"))
+    ap(_p("8. Bewertung der Ergebnisse und Würdigung (menschliche Eingaben)", "h2"))
     for sec, title in QUAL_SECTIONS:
         ap(_p(title, "h3"))
         entries = case.qualitative.get(sec, [])
@@ -379,7 +411,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     # ---------------- 9 Rohdaten ----------------
     ap(CondPageBreak(6 * cm))
     ap(_p(f"9. Rohdaten mit Quellen ({unit}; Beträge je Aktie und Stückzahlen in eigener Einheit)", "h2"))
-    rows = [["Position", "Jahr", "Wert", "Original", "Verfügbarkeit", "Status", "Quelle / Beleg"]]
+    rows = [["Position", "Jahr", "Wert", "Original", "Verfügbarkeit", "Status / geprüft", "Quelle / Beleg"]]
     extra = []
     order = {f.field_id: i for i, f in enumerate(extraction_fields())}
     for v in sorted(case.values, key=lambda v: (order.get(v.field_id, 999), -(v.fiscal_year or 0))):
@@ -402,11 +434,13 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
                      (v.value_as_printed or "") if v.corrected_value is not None else "",
                      AVAILABILITY_LABELS.get(v.availability, v.availability)
                      + (f" ({v.contained_in})" if v.contained_in else ""),
-                     STATUS_SHORT.get(v.status, v.status), "; ".join(src) or v.source])
+                     STATUS_SHORT.get(v.status, v.status) + (f" · geprüft ({v.confirmed_by or '–'})" if v.confirmed
+                                                             else ""), "; ".join(src) or v.source])
         extra.append(("TEXTCOLOR", (5, len(rows) - 1), (5, len(rows) - 1), colors.HexColor(STATUS_COLORS[v.status])))
     ap(_table(rows, [4 * cm, 1 * cm, 1.7 * cm, 1.5 * cm, 2.4 * cm, 1.9 * cm, W - 12.5 * cm], extra=extra))
-    ap(_p("„automatisch“ = automatisch extrahiert, nicht manuell geprüft; „hinterlegt“ = Demofall-Beispieldaten; "
-          "„manuell geändert“ = Korrektur (Spalte Original = gedruckter Wert); „nicht verfügbar“ = kein Wert, nicht 0."))
+    ap(_p("„automatisch“ = von der KI extrahiert; „hinterlegt“ = Demofall-Beispieldaten; „manuell geändert“ = Korrektur "
+          "(Spalte Original = gedruckter Wert); „geprüft“ = vom Menschen anhand der Fundstelle bestätigt; „nicht "
+          "verfügbar“ = kein Wert, nicht 0."))
 
     # ---------------- 10/11 Änderungen und Lücken ----------------
     ap(CondPageBreak(4 * cm))
@@ -431,19 +465,33 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
 
     # ---------------- 12 Methodik ----------------
     ap(CondPageBreak(5 * cm))
-    ap(_p("12. Methodik, Entscheidungen und Grenzen", "h2"))
-    for d in res.profile.decisions:
-        ap(_p("– " + d))
-    ap(_p("App-Arbeitsregeln (proposed, siehe docs/decisions.md): Restgrößen bei Abweichungen über ±2; IFRS-5-Vermögen "
-          "im UV, nicht im monetären UV der F2; fehlendes Minderheitenergebnis = 0 als Annahme; Dividendenersatz "
-          "kaufmännisch gerundet; nur Umbuchungen mit Status „übernommen“ wirken."))
-    ap(_p("Offene fachliche Fragen (Stand des Methodenprofils)", "h3"))
-    rows = [["ID", "Frage", "Derzeitiges Vorgehen der App", "Fundstellen"]]
+    ap(_p("12. Methodik und bewusste Entscheidungen", "h2"))
+    rows = [["Thema", "Festlegung", "Begründung", "Status"]]
+    for m in METHODOLOGY:
+        rows.append([m.topic, m.rule, m.reason, m.status])
+    ap(_table(rows, [3 * cm, W - 10.4 * cm, 4.6 * cm, 2.8 * cm]))
+    ap(_p("Hinweise für Prüfer (Quellenlage und Arbeitsregeln)", "h3"))
+    rows = [["Thema", "Vorgehen der App", "Fundstellen", "Status"]]
     for op in OPEN_POINTS.values():
-        rows.append([op.point_id, op.title, op.summary, op.sources])
-    ap(_table(rows, [1.4 * cm, 3.6 * cm, W - 10 * cm, 5 * cm]))
+        rows.append([op.title, op.summary, op.sources, op.status])
+    ap(_table(rows, [3.4 * cm, W - 11 * cm, 4.6 * cm, 3 * cm]))
     ap(_p("Nicht umgesetzt (nur Katalog): " + ", ".join(f"{c} {n}" for c, n, _ in PLANNED) + "."))
-    ap(_p("Nicht Bestandteil: Kreditscore, Kreditvotum, HGB-Analyse, Währungsumrechnung, automatische Branchenzuordnung."))
+    ap(_p("Nicht Bestandteil: Kreditscore, Kreditvotum, HGB-Analyse, Währungsumrechnung."))
+
+    # ---------------- 13 Prüfung und Freigabe ----------------
+    ap(CondPageBreak(4 * cm))
+    ap(_p("13. Prüfung und Freigabe (Vier-Augen-Prinzip)", "h2"))
+    ap(_p(f"Status {wf.status}; bearbeitende Person {wf.editor or '–'}; prüfende Person {wf.reviewer or '–'}"
+          + (f"; freigegeben am {wf.released_at[:16].replace('T', ' ')}" if wf.released_at else "") + ".", "body"))
+    rows = [["Prüfpunkt", "erledigt"]]
+    for key, label in checklist_items(case, res):
+        rows.append([label, "ja" if wf.checklist.get(key) else "nein"])
+    ap(_table(rows, [W - 2.2 * cm, 2.2 * cm]))
+    if wf.history:
+        rows = [["Zeit", "Aktion", "Person", "Notiz"]]
+        for h in wf.history:
+            rows.append([h.get("zeit", ""), h.get("aktion", ""), h.get("person", ""), h.get("notiz", "")])
+        ap(_table(rows, [3 * cm, 3.4 * cm, 3 * cm, W - 9.4 * cm]))
 
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buf.getvalue()

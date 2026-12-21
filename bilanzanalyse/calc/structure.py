@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from ..methods import MethodProfile
-from ..models import AV_MISSING, AV_NOT_APPLICABLE, AV_NOT_SEPARATE, AnalysisCase
+from ..models import AV_MISSING, AV_NOT_APPLICABLE, AV_NOT_SEPARATE, HR_ASSET, AnalysisCase
 from .inputs import InputRef, Inputs, describe_missing
 
 AV_ITEMS = ["sonst_immat_vw", "sachanlagen", "nutzungsrechte", "langfr_finanzanlagen", "sonst_langfr_fin_vw",
@@ -56,6 +56,70 @@ class Control:
         return "erfüllt" if self.ok else "nicht erfüllt"
 
 
+# Stille Reserven/Lasten bei Finanzinstrumenten (Pflichtschritt; Vorgabe Dozent 18.12.2026)
+RS_DONE = "ermittelt"
+RS_NONE = "kein Ansatz (nicht anwendbar)"
+RS_INCLUDED = "in anderer Angabe enthalten"
+RS_OPEN = "nicht ermittelbar"
+
+RESERVE_GROUPS = [
+    # (Schlüssel, Bezeichnung, Buchwert-Feld, Zeitwert-Feld, Art, Fristigkeit)
+    ("verb_lang", "Langfristige Finanzverbindlichkeiten (fortgeführte AK)", "finverb_lang_buchwert",
+     "finverb_lang_zeitwert", "verbindlichkeit", "langfristig"),
+    ("verb_kurz", "Kurzfristige Finanzverbindlichkeiten (fortgeführte AK)", "finverb_kurz_buchwert",
+     "finverb_kurz_zeitwert", "verbindlichkeit", "kurzfristig"),
+    ("verm_ac", "Finanzielle Vermögenswerte (fortgeführte AK)", "finverm_ac_buchwert", "finverm_ac_zeitwert",
+     "vermoegen", "langfristig"),
+]
+
+
+@dataclass
+class ReserveItem:
+    key: str
+    label: str
+    year: int
+    kind: str              # verbindlichkeit / vermoegen
+    maturity: str
+    book: Optional[float]
+    fair: Optional[float]
+    amount: Optional[float]  # + stille Reserve, − stille Last (Wirkung auf das EK)
+    state: str
+    note: str = ""
+    fields: tuple[str, ...] = ()
+
+
+def reserve_items(case: AnalysisCase, inp: Inputs, year: int) -> list[ReserveItem]:
+    """Pflichtermittlung je Gruppe; fehlende Angaben werden nie als 0 behandelt."""
+    out = []
+    for key, label, fb, ff, kind, mat in RESERVE_GROUPS:
+        b, f = inp.get(fb, year), inp.get(ff, year)
+        item = ReserveItem(key, label, year, kind, mat, b.value, f.value, None, RS_OPEN, fields=(fb, ff))
+        if b.value is not None and f.value is not None:
+            item.amount = (b.value - f.value) if kind == "verbindlichkeit" else (f.value - b.value)
+            item.state = RS_DONE
+            item.note = ("Buchwert − beizulegender Zeitwert" if kind == "verbindlichkeit"
+                         else "beizulegender Zeitwert − Buchwert")
+        elif AV_NOT_APPLICABLE in (b.availability, f.availability):
+            item.state, item.amount = RS_NONE, 0.0
+            item.note = "als nicht anwendbar erfasst (z. B. keine solchen Instrumente oder Buchwert ≈ Zeitwert)"
+        elif AV_NOT_SEPARATE in (b.availability, f.availability):
+            item.state, item.amount = RS_INCLUDED, 0.0
+            item.note = "in einer anderen Angabe enthalten (z. B. Gesamtsumme ohne Fristigkeit)"
+        else:
+            missing = [r for r in (b, f) if r.value is None]
+            item.note = "fehlt: " + describe_missing(missing)
+        out.append(item)
+    for hr in case.hidden_reserves:
+        if hr.year != year or not hr.active:
+            continue
+        kind = "vermoegen" if hr.kind == HR_ASSET else "verbindlichkeit"
+        amt = hr.amount
+        out.append(ReserveItem(hr.rid, f"Zusätzlich erfasst: {hr.label}", year, kind, hr.maturity, hr.book_value,
+                               hr.fair_value, amt, RS_DONE if amt is not None else RS_OPEN,
+                               hr.evidence or hr.note))
+    return out
+
+
 @dataclass
 class DividendResult:
     value: Optional[float]
@@ -83,8 +147,12 @@ class StructureResult:
     sbs_passiva: Optional[float] = None
     minority: Optional[float] = None
     dividend: Optional[DividendResult] = None
-    reserves_long: float = 0.0
-    reserves_short: float = 0.0
+    reserves_long: float = 0.0       # stille Reserven langfristiger Finanzverbindlichkeiten
+    reserves_short: float = 0.0      # stille Reserven kurzfristiger Finanzverbindlichkeiten
+    reserves_assets: float = 0.0     # stille Reserven finanzieller Vermögenswerte (fortgeführte AK)
+    reserve_items: list[ReserveItem] = field(default_factory=list)
+    reserves_open: list[str] = field(default_factory=list)  # nicht ermittelbare Gruppen
+    goodwill_open: bool = False      # Goodwill nur in einer Sammelposition enthalten (nicht gekürzt)
     aktiva_lines: list[Line] = field(default_factory=list)
     passiva_lines: list[Line] = field(default_factory=list)
     bridge_lines: list[Line] = field(default_factory=list)
@@ -99,15 +167,15 @@ class StructureResult:
 
 
 def excel_round(x: float) -> float:
-    """Kaufmännische Rundung auf ganze Zahl (wie Excel RUNDEN), dokumentierte Rundung nach O-5."""
+    """Kaufmännische Rundung auf ganze Zahl (wie Excel RUNDEN)."""
     return float(Decimal(str(x)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def dividend_for(inp: Inputs, year: int) -> DividendResult:
-    """O-5: ausgewiesene Dividendensumme vorrangig, sonst Σ (Dividende je Aktie × dividendenberechtigte Aktien)."""
+    """Ausgewiesene Dividendensumme vorrangig, sonst Σ (Dividende je Aktie × dividendenberechtigte Aktien)."""
     total = inp.get("dividendensumme", year)
     if total.value is not None:
-        return DividendResult(total.value, "ausgewiesene Dividendensumme (O-5)", "", [total])
+        return DividendResult(total.value, "ausgewiesene Dividendensumme", "", [total])
     if total.availability == AV_NOT_APPLICABLE:
         return DividendResult(0.0, "keine Dividende vorgeschlagen (als nicht anwendbar erfasst)", "", [total])
     dps, n = inp.get("dividende_je_aktie", year), inp.get("aktienanzahl_mio", year)
@@ -132,7 +200,7 @@ def dividend_for(inp: Inputs, year: int) -> DividendResult:
                 "bitte prüfen.")
     raw = sum(parts)
     return DividendResult(excel_round(raw), "Ersatz: Σ Dividende je Aktie × Aktienanzahl, kaufmännisch auf ganze "
-                                            f"Mio. gerundet (O-5; ungerundet {raw:.3f})", note, used)
+                                            f"Mio. gerundet (ungerundet {raw:.3f})", note, used)
 
 
 def _group(inp: Inputs, year: int, items: list[str]) -> tuple[Optional[float], list[Line], list[InputRef]]:
@@ -172,7 +240,10 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
                 av_lines_out.append(Line("Nicht einzeln zugeordnete langfristige Vermögenswerte (Restgröße)", diff,
                                          "rest", ("langfr_aktiva",),
                                          "= Summe langfristige Vermögenswerte − erfasste Einzelposten − Goodwill − "
-                                         "aktive latente Steuern (Arbeitsregel, prüfen)"))
+                                         "aktive latente Steuern (Arbeitsregel, prüfen). Häufige Ursache: eine "
+                                         "Bilanzzeile ist keinem Feld zugeordnet oder als „nicht separat“ erfasst "
+                                         "(z. B. Equity-Beteiligungen, langfristige Wertpapiere, immaterielle "
+                                         "Vermögenswerte)."))
     elif langfr.value is not None and excl_known:
         res.av = langfr.value - sum(excl_vals)
         known = sum(r.value for r in (inp.get(f, year) for f in AV_ITEMS) if r.value is not None)
@@ -183,6 +254,35 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
     else:
         res.missing["AV"] = describe_missing(av_missing + ([langfr] if langfr.value is None else [])
                                              + [r for r in excl if r.value is None and not r.counts_as_zero_in_sum])
+    gw = inp.get("goodwill", year)
+    if gw.value is None and gw.availability == AV_NOT_SEPARATE:
+        res.goodwill_open = True
+        res.assumptions.append(
+            f"Goodwill {year} ist in der Bilanz nicht separat ausgewiesen (z. B. in „Immaterielle Vermögenswerte“). "
+            "Nach Formelblatt wird er vom EK gekürzt – Betrag aus dem Anhang (Entwicklung der immateriellen "
+            "Vermögenswerte) in Schritt 1 erfassen und „Sonstige immaterielle Vermögenswerte“ = Bilanzzeile − Goodwill "
+            "setzen. Bis dahin bleibt er im AV und im EK – Ergebnis vorläufig.")
+
+    # ---------------- Stille Reserven/Lasten (Pflicht) ----------------
+    res.reserve_items = reserve_items(case, inp, year)
+    for it in res.reserve_items:
+        if it.amount is None:
+            res.reserves_open.append(it.label)
+            continue
+        if it.kind == "vermoegen":
+            res.reserves_assets += it.amount
+        elif it.maturity == "kurzfristig":
+            res.reserves_short += it.amount
+        else:
+            res.reserves_long += it.amount
+    if res.reserves_open:
+        res.assumptions.append(f"Stille Reserven/Lasten {year} nicht vollständig ermittelbar ("
+                               + "; ".join(res.reserves_open) + "). Nicht als 0 behandelt – Ergebnis vorläufig.")
+    if res.av is not None and res.reserves_assets:
+        res.av += res.reserves_assets
+        av_lines_out.append(Line("+ stille Reserven / − stille Lasten finanzieller Vermögenswerte", res.reserves_assets,
+                                 "korrektur", ("finverm_ac_buchwert", "finverm_ac_zeitwert"),
+                                 "beizulegender Zeitwert − Buchwert", "Gegenbuchung: + Eigenkapital"))
     nr = inp.get("nutzungsrechte", year)
     if nr.availability == AV_NOT_SEPARATE:
         res.notes.append("Nutzungsrechte sind nicht separat ausgewiesen (in den Sachanlagen enthalten) und werden nicht "
@@ -239,7 +339,7 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
     res.aktiva_lines += mon_lines
     res.aktiva_lines.append(Line("Zur Veräußerung gehaltene Vermögenswerte (IFRS 5)", ifrs5.value, "posten",
                                  ("zur_veraeusserung_vw",),
-                                 "bleiben im UV enthalten (Q&A Nr. 5); nicht Teil des monetären UV der F2"
+                                 "bleiben im UV enthalten; nicht Teil des monetären UV der F2"
                                  if ifrs5.value else (ifrs5.reason or "")))
     res.aktiva_lines += uv_lines
     if res.av is not None and res.uv is not None:
@@ -256,24 +356,15 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
         res.minority = 0.0
     elif profile.minority_missing_as_zero:
         res.minority = 0.0
-        res.assumptions.append(f"Minderheitenergebnis {year} nicht angegeben: als 0 angesetzt (Formelblatt Abschnitt 0, "
-                               "ausdrückliche Annahme).")
+        res.assumptions.append(f"Minderheitenergebnis {year} nicht angegeben: als 0 angesetzt (ausdrückliche Annahme).")
     res.dividend = dividend_for(inp, year)
-    for hr in case.hidden_reserves:
-        if hr.year == year and hr.active and hr.amount is not None:
-            if hr.maturity == "kurzfristig":
-                res.reserves_short += hr.amount
-            else:
-                res.reserves_long += hr.amount
-    if not any(hr.year == year and hr.active for hr in case.hidden_reserves):
-        res.assumptions.append(f"Stille Reserven/Lasten {year}: nicht angesetzt (O-4: nur Nutzereingabe; Methodenwahl).")
     gw_v = gw.value if gw.value is not None else (0.0 if gw.counts_as_zero_in_sum else None)
     dta_v = dta.value if dta.value is not None else (0.0 if dta.counts_as_zero_in_sum else None)
     res.ek_reported = ek.value
     needed = {"Eigenkapital": ek.value, "Goodwill": gw_v, "Aktive latente Steuern": dta_v,
               "Dividende": res.dividend.value}
     if all(v is not None for v in needed.values()):
-        reserves = res.reserves_long + res.reserves_short
+        reserves = res.reserves_long + res.reserves_short + res.reserves_assets
         res.ek = ek.value - gw_v - dta_v - res.minority - res.dividend.value + reserves
     else:
         res.missing["EK"] = "; ".join(f"{k} fehlt" for k, v in needed.items() if v is None) + (
@@ -294,8 +385,14 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
                   ("dividendensumme", "dividende_je_aktie", "aktienanzahl_mio"),
                   res.dividend.method + (f". {res.dividend.note}" if res.dividend.note else ""),
                   "Gegenbuchung: + kurzfristiges FK"))
-    b.append(Line("+ stille Reserven / − stille Lasten (Nutzereingabe)", res.reserves_long + res.reserves_short,
-                  "korrektur", (), "nur aktive Einträge (O-4)", "Gegenbuchung: − Finanzverbindlichkeiten (FK)"))
+    b.append(Line("+ stille Reserven / − stille Lasten Finanzverbindlichkeiten", res.reserves_long + res.reserves_short,
+                  "korrektur", ("finverb_lang_buchwert", "finverb_lang_zeitwert", "finverb_kurz_buchwert",
+                                "finverb_kurz_zeitwert"),
+                  "Buchwert − beizulegender Zeitwert" + (" (vorläufig)" if res.reserves_open else ""),
+                  "Gegenbuchung: − Fremdkapital"))
+    b.append(Line("+ stille Reserven / − stille Lasten finanzieller Vermögenswerte", res.reserves_assets, "korrektur",
+                  ("finverm_ac_buchwert", "finverm_ac_zeitwert"), "beizulegender Zeitwert − Buchwert",
+                  "Gegenbuchung: + Anlagevermögen"))
     b.append(Line("Eigenkapital bilanzanalytisch", res.ek, "summe"))
 
     # ---------------- Fremdkapital ----------------
@@ -323,24 +420,24 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
     p.append(Line("Langfristiges Fremdkapital", res.langfr_fk, "summe"))
     p.append(Line("Langfristige Schulden laut Bilanz", lp.value, "bericht", ("langfr_passiva",)))
     p.append(Line("− stille Reserven langfristiger Finanzverbindlichkeiten", -res.reserves_long, "korrektur", (),
-                  "nur Nutzereingabe (O-4)"))
+                  "Gegenbuchung zur EK-Hinzurechnung (negativ = stille Last erhöht das FK)"))
     p.append(Line("Kurzfristiges Fremdkapital", res.kurzfr_fk, "summe"))
     p.append(Line("Kurzfristige Schulden laut Bilanz", kp_v, "bericht", ("kurzfr_passiva",),
                   "" if kp.value is not None else "abgeleitet"))
     sv = inp.get("schulden_veraeusserung", year)
     if sv.value:
         p.append(Line("davon Schulden aus Veräußerungsgruppen (IFRS 5)", sv.value, "hinweis",
-                      ("schulden_veraeusserung",), "bleiben im kurzfristigen FK enthalten (Q&A Nr. 5)"))
+                      ("schulden_veraeusserung",), "bleiben im kurzfristigen FK enthalten"))
     kr = inp.get("kurzfr_rueckstellungen", year)
     if kr.value is not None:
         p.append(Line("davon kurzfristige Rückstellungen", kr.value, "hinweis", ("kurzfr_rueckstellungen",),
-                      "im kurzfristigen FK enthalten (Formelblatt); BBk-Definition ohne Rückstellungen"))
+                      "im kurzfristigen FK und damit im Nenner der F2 enthalten (Bundesbank-Definition ohne Rückstellungen)"))
     p.append(Line("+ Ergebnisanteil nicht beherrschender Anteile", res.minority, "korrektur", ("ergebnis_minderheiten",),
                   "Gegenbuchung zur EK-Kürzung"))
     p.append(Line("+ Dividendenvorschlag", None if res.dividend is None else res.dividend.value, "korrektur", (),
                   "Gegenbuchung zur EK-Kürzung"))
     p.append(Line("− stille Reserven kurzfristiger Finanzverbindlichkeiten", -res.reserves_short, "korrektur", (),
-                  "nur Nutzereingabe (O-4)"))
+                  "Gegenbuchung zur EK-Hinzurechnung"))
     p.append(Line("Fremdkapital gesamt", res.fk, "summe"))
 
     # ---------------- Kontrollen ----------------
@@ -354,7 +451,7 @@ def compute_structure(case: AnalysisCase, inp: Inputs, year: int, profile: Metho
     if res.sbs is not None and res.sbs_passiva is not None:
         res.controls.append(Control(f"Strukturbilanz: AV + UV = EK + FK {year}", res.sbs, res.sbs_passiva, tol))
     if res.sbs is not None and bs.value is not None and gw_v is not None and dta_v is not None:
-        res.controls.append(Control(f"Bilanzsumme − Goodwill − aktive lat. Steuern = SBS {year}",
-                                    res.sbs, bs.value - gw_v - dta_v, tol,
-                                    "Gegenbuchung der Aktivkürzungen"))
+        res.controls.append(Control(f"Bilanzsumme − Goodwill − aktive lat. Steuern + stille Reserven Vermögenswerte = "
+                                    f"SBS {year}", res.sbs, bs.value - gw_v - dta_v + res.reserves_assets, tol,
+                                    "Gegenbuchung der Aktivkorrekturen"))
     return res

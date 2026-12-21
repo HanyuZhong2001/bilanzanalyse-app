@@ -93,13 +93,18 @@ FIELD_CATALOG: list[FieldDef] = [
     _b("nutzungsrechte", "Nutzungsrechte (IFRS 16)",
        "Gesondert ausgewiesene Nutzungsrechte aus Leasingverhältnissen ('Right-of-use assets'). Wenn sie in den "
        "Sachanlagen enthalten sind: nicht separat ausgewiesen (keine Doppelzählung).", "AV", contained="Sachanlagen"),
-    _b("goodwill", "Geschäfts- oder Firmenwerte", "Geschäfts- oder Firmenwerte laut Konzernbilanz ('Goodwill').",
+    _b("goodwill", "Geschäfts- oder Firmenwerte", "Geschäfts- oder Firmenwerte laut Konzernbilanz ('Goodwill'). Zeigt "
+       "die Bilanz nur eine Zeile 'Immaterielle Vermögenswerte', den Goodwill aus dem Anhang (Entwicklung der "
+       "immateriellen Vermögenswerte, Spalte bzw. Zeile Geschäfts- oder Firmenwert, Buchwert zum Stichtag) erfassen – "
+       "nicht als 'nicht separat ausgewiesen'. Nicht anwendbar nur, wenn der Konzern keinen Goodwill hat.",
        "Kürzung EK"),
     _b("sonst_immat_vw", "Sonstige immaterielle Vermögenswerte",
-       "Immaterielle Vermögenswerte ohne Geschäfts- oder Firmenwerte ('Other intangible assets').", "AV"),
+       "Immaterielle Vermögenswerte ohne Geschäfts- oder Firmenwerte ('Other intangible assets'). Zeigt die Bilanz nur "
+       "eine Gesamtzeile einschließlich Goodwill: Gesamtzeile minus Goodwill laut Anhang (in note vermerken).", "AV"),
     _b("langfr_finanzanlagen", "Langfristige Finanzanlagen",
-       "Langfristige Finanzanlagen bzw. nach der Equity-Methode bilanzierte Beteiligungen laut Konzernbilanz "
-       "('Long-term financial assets').", "AV"),
+       "Langfristige Finanzanlagen laut Konzernbilanz ('Long-term financial assets'): Summe aller entsprechenden "
+       "Bilanzzeilen, z. B. nach der Equity-Methode bilanzierte Beteiligungen und langfristige Wertpapiere, soweit "
+       "nicht unter sonstigen langfristigen finanziellen Vermögenswerten erfasst.", "AV"),
     _b("sonst_langfr_fin_vw", "Sonstige langfristige finanzielle Vermögenswerte",
        "Sonstige bzw. übrige langfristige finanzielle Vermögenswerte laut Konzernbilanz.", "AV"),
     _b("aktive_lat_steuern", "Latente Steueransprüche",
@@ -124,7 +129,7 @@ FIELD_CATALOG: list[FieldDef] = [
        "Rückstellungen und Schulden aus Veräußerungsgruppen ('Total current liabilities').", "kurzfr. FK"),
     _b("kurzfr_rueckstellungen", "Kurzfristige Rückstellungen (davon in kurzfr. Schulden)",
        "Kurzfristige (sonstige) Rückstellungen laut Konzernbilanz ('Other current provisions'). Ohne abgegrenzte Schulden.",
-       "F2-Variante BBk-nah", scope=SCOPE_OPTIONAL),
+       "Hinweis Branchenvergleich F2", scope=SCOPE_OPTIONAL),
     _b("schulden_veraeusserung", "Schulden aus Veräußerungsgruppen (IFRS 5, davon in kurzfr. Schulden)",
        "Schulden im Zusammenhang mit zur Veräußerung gehaltenen Vermögenswerten laut Konzernbilanz. Nicht anwendbar, "
        "wenn keine solche Zeile vorhanden ist.", "Überleitung (Hinweis)", scope=SCOPE_OPTIONAL),
@@ -160,7 +165,8 @@ FIELD_CATALOG: list[FieldDef] = [
     _g("finanzaufwendungen", "Finanzaufwendungen",
        "Finanzaufwendungen insgesamt laut Konzern-GuV bzw. Anhang (positiver Betrag als gedruckt).", "Topf B"),
     _g("finanzergebnis", "Finanzergebnis (Saldo)",
-       "Ausgewiesenes Finanzergebnis als Saldo laut Konzern-GuV.", "Topf B, falls Einzelwerte fehlen",
+       "Ausgewiesenes Finanzergebnis als Saldo laut Konzern-GuV (alle Bestandteile zwischen Betriebsergebnis und "
+       "Ergebnis vor Steuern, einschließlich sonstiges Finanzergebnis).", "Topf B (vorrangig)",
        scope=SCOPE_OPTIONAL),
     _g("ergebnis_vor_steuern", "Ergebnis vor Steuern",
        "Ergebnis/Gewinn vor Ertragsteuern (fortgeführte Geschäftsbereiche) laut Konzern-GuV.", "E4, Kontrolle A–D"),
@@ -240,6 +246,45 @@ FIELD_CATALOG: list[FieldDef] = [
        "Anzahl dividendenberechtigter Vorzugsaktien ohne eigene Aktien, in Mio. Stück. Nicht anwendbar ohne Vorzugsaktien.",
        "Kürzung EK (Ersatz, zweite Gattung)", ("vorzugsaktien", "preferred shares"), kind=KIND_COUNT,
        statement="Aktie"),
+    # ---------------- Stille Reserven/Lasten bei Finanzinstrumenten (Pflichtschritt der Datenaufbereitung) ----------
+    _a("finverb_lang_buchwert", "Langfristige Finanzverbindlichkeiten (fortgeführte AK): Buchwert",
+       "Buchwert der langfristigen finanziellen Verbindlichkeiten, die zu fortgeführten Anschaffungskosten bewertet "
+       "werden (v. a. Anleihen, Schuldscheindarlehen, Bankverbindlichkeiten), laut Anhangtabelle zu Buchwerten und "
+       "beizulegenden Zeitwerten der Finanzinstrumente (IFRS 7). Ohne Leasingverbindlichkeiten und ohne Verbindlichkeiten "
+       "aus Lieferungen und Leistungen. Nennt der Anhang nur eine Summe ohne Fristigkeit, diese Summe hier erfassen und "
+       "die kurzfristigen Angaben als nicht separat führen.", "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "anleihen", "finanzielle verbindlichkeiten", "fortgeführte anschaffungskosten",
+        "fair value")),
+    _a("finverb_lang_zeitwert", "Langfristige Finanzverbindlichkeiten (fortgeführte AK): beizulegender Zeitwert",
+       "Beizulegender Zeitwert derselben langfristigen finanziellen Verbindlichkeiten wie beim Buchwert (gleiche Zeile "
+       "bzw. gleiche Abgrenzung der Anhangtabelle).", "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "anleihen", "finanzielle verbindlichkeiten", "fair value")),
+    _a("finverb_kurz_buchwert", "Kurzfristige Finanzverbindlichkeiten (fortgeführte AK): Buchwert",
+       "Buchwert der kurzfristigen finanziellen Verbindlichkeiten zu fortgeführten Anschaffungskosten (z. B. "
+       "kurzfristiger Teil von Anleihen, kurzfristige Bankverbindlichkeiten) laut Anhangtabelle zu Buchwerten und "
+       "beizulegenden Zeitwerten. Ohne Leasing und ohne Verbindlichkeiten aus Lieferungen und Leistungen. Nicht separat, "
+       "wenn der Anhang nur eine Gesamtsumme nennt.", "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "kurzfristige finanzverbindlichkeiten", "anleihen", "fair value")),
+    _a("finverb_kurz_zeitwert", "Kurzfristige Finanzverbindlichkeiten (fortgeführte AK): beizulegender Zeitwert",
+       "Beizulegender Zeitwert derselben kurzfristigen finanziellen Verbindlichkeiten wie beim Buchwert.",
+       "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "kurzfristige finanzverbindlichkeiten", "fair value")),
+    _a("finverm_ac_buchwert", "Finanzielle Vermögenswerte (fortgeführte AK): Buchwert",
+       "Buchwert der finanziellen Vermögenswerte zu fortgeführten Anschaffungskosten, für die der Anhang einen "
+       "beizulegenden Zeitwert angibt (ohne Zahlungsmittel und ohne Forderungen aus Lieferungen und Leistungen). "
+       "Erklärt der Anhang, dass der Buchwert eine angemessene Näherung des beizulegenden Zeitwerts ist (IFRS 7.29), "
+       "als nicht anwendbar mit Beleg erfassen.", "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "finanzielle vermögenswerte", "fortgeführte anschaffungskosten",
+        "fair value")),
+    _a("finverm_ac_zeitwert", "Finanzielle Vermögenswerte (fortgeführte AK): beizulegender Zeitwert",
+       "Beizulegender Zeitwert derselben finanziellen Vermögenswerte wie beim Buchwert. Bei Näherung nach IFRS 7.29: "
+       "nicht anwendbar mit Beleg.", "Stille Reserven/Lasten (Pflicht)",
+       ("beizulegender zeitwert", "buchwert", "finanzielle vermögenswerte", "fair value")),
+    _a("ergebnis_hyperinflation", "Ergebnis aus Hyperinflation (IAS 29)",
+       "Ergebnis aus der Anwendung von IAS 29 (Rechnungslegung in Hochinflationsländern), insbesondere Gewinn bzw. "
+       "Verlust aus der Nettoposition monetärer Posten, wie im Finanzergebnis bzw. Anhang ausgewiesen: Gewinn positiv, "
+       "Verlust negativ. Nicht anwendbar, wenn das Unternehmen IAS 29 nicht anwendet.", "Erfolgsspaltung B -> D",
+       ("hyperinflation", "ias 29", "hochinflation", "nettoposition"), scope=SCOPE_OPTIONAL),
     FieldDef("operativer_cashflow", "Operativer Cashflow", "Kapitalflussrechnung", KIND_FLOW, STAGE_MAIN, SCOPE_OPTIONAL,
              "Cashflow aus laufender/betrieblicher Tätigkeit laut Konzernkapitalflussrechnung. Nicht Free Cashflow.",
              "F10 (Erweiterung), Anzeige"),
@@ -262,15 +307,15 @@ ALIASES: dict[str, str] = {
     "kurzfristige_vermoegenswerte": "kurzfr_aktiva",
     "ertrag_uebergangsdienstleistung": "ertrag_einmalig",
     "uebrige_betr_aufwendungen": "aufwand_einmalig",
+    "eurobond_lang_buchwert": "finverb_lang_buchwert",
+    "eurobond_lang_zeitwert": "finverb_lang_zeitwert",
+    "eurobond_kurz_buchwert": "finverb_kurz_buchwert",
+    "eurobond_kurz_zeitwert": "finverb_kurz_zeitwert",
 }
 
 # Feld-IDs, die nicht in den Katalog übernommen, sondern anders abgebildet werden
 SPECIAL_SOURCE_FIELDS = {
     "umsatz_vorjahr": "wird als umsatz des Vorjahres geführt (kein Parallelfeld)",
-    "eurobond_lang_buchwert": "Angabe für optionale stille Reserven (Nutzereingabe)",
-    "eurobond_lang_zeitwert": "Angabe für optionale stille Reserven (Nutzereingabe)",
-    "eurobond_kurz_buchwert": "Angabe für optionale stille Reserven (Nutzereingabe)",
-    "eurobond_kurz_zeitwert": "Angabe für optionale stille Reserven (Nutzereingabe)",
     "sachanlagen_zugaenge": "nur Erweiterung Z6/Z7, nicht im Katalog",
     "sachanlagen_abgaenge_rbw": "nur Erweiterung Z6/Z7, nicht im Katalog",
     "sachanlagen_afa_jahr": "nur Erweiterung Z7, nicht im Katalog",

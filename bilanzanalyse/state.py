@@ -2,7 +2,8 @@
 
 `st.session_state` ist je Browser-Sitzung getrennt; es gibt keine global geteilten Dateien oder
 Bestätigungszustände. Uploads werden nur im Arbeitsspeicher der Sitzung gehalten.
-Beim ersten Öffnen einer Sitzung wird der Demofall geladen (ohne API-Aufruf).
+Eine neue Sitzung (z. B. nach Neuladen der Seite) beginnt ohne Analysefall; der Demofall wird nur per Button
+geladen, damit er nie unbemerkt einen eigenen Bericht ersetzt.
 """
 from __future__ import annotations
 
@@ -35,13 +36,9 @@ INIT_KEY = "session_initialized"
 
 
 def ensure_initialized() -> None:
-    """Erster Aufruf einer Sitzung: Demofall laden (keine API, getrennt je Sitzung)."""
+    """Erster Aufruf einer Sitzung: nur markieren – kein automatisches Laden des Demofalls."""
     if not st.session_state.get(INIT_KEY):
         st.session_state[INIT_KEY] = True
-        if CASE_KEY not in st.session_state:
-            from .demo.builder import build_demo_case
-
-            set_case(build_demo_case(), None)
 
 
 def get_case() -> Optional[AnalysisCase]:
@@ -82,6 +79,9 @@ def clear_case() -> None:
 
 def get_result(case: AnalysisCase) -> AnalysisResult:
     """Ein Ergebnisobjekt je Eingabestand; Oberfläche und PDF-Bericht verwenden dasselbe Objekt."""
+    from .workflow import sync_release
+
+    sync_release(case)
     fp = case_fingerprint(case)
     cached = st.session_state.get(RESULT_KEY)
     if cached is not None and cached.fingerprint == fp:
@@ -132,6 +132,17 @@ def apply_correction(case: AnalysisCase, value: ExtractedValue, new_value: Optio
         "original": value.value_original, "alt": old_corr, "neu": new_value, "grund": reason,
     })
     return True
+
+
+def value_for(case: AnalysisCase, field_id: str, year: int) -> ExtractedValue:
+    """Vorhandenen Rohwert liefern oder einen leeren Eintrag „fehlt“ für eine manuelle Eingabe anlegen
+    (Einheit Mio. in Berichtswährung, wie in der Eingabemaske angezeigt)."""
+    v = case.get(field_id, year)
+    if v is None:
+        v = ExtractedValue(field_id=field_id, fiscal_year=year, unit="Mio.", currency=case.base_currency(),
+                           source="Manuelle Eingabe", status=STATUS_MISSING, availability=AV_MISSING)
+        case.values.append(v)
+    return v
 
 
 AVAILABILITY_CHOICES = [AV_VALUE, AV_MISSING, AV_NOT_SEPARATE, AV_NOT_APPLICABLE, AV_ASSUMPTION]

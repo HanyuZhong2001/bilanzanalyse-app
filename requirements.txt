@@ -6,6 +6,7 @@ pypdf>=7.2,<8
 cryptography>=46          # für AES-verschlüsselte (rechtegeschützte) Geschäftsberichte
 reportlab>=5.1,<6
 pandas>=2.2
+openpyxl>=3.1,<4      # optionaler Excel-Import/-Vorlage (Tabellenimport)
 altair>=5
 pydantic>=2.7,<3
 requests>=2.31,<3        # HTTP-Client für die GWDG-SAIA-API (bereits als Streamlit-Abhängigkeit installiert)

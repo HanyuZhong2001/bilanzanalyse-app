@@ -1,9 +1,9 @@
 """Zentrale fachliche Definitionen für die Nachvollziehbarkeit (keine Rechenlogik, keine KI-Texte).
 
-Die Definitionen geben das Formelblatt (Stand 10.12.2026) bzw. die Entscheidungen O-1 bis O-8 und dokumentierte
-App-Arbeitsregeln wieder. Sie werden nur angezeigt; gerechnet wird ausschließlich im Rechenkern (`calc/`).
-Jede Angabe nennt Quelle/Abschnitt und Bestätigungsstatus. Widersprüche stehen als offene Punkte (`OPEN_POINTS`);
-deren IDs sind dieselben wie in `docs/decisions.md` und in der Teamdatei.
+`METHODOLOGY` ist die eine Stelle, an der die Methodik und die bewusst getroffenen Entscheidungen dokumentiert sind
+(App-Seite „Prüfung und Freigabe“ und PDF-Bericht). Quellen: schriftliche Vorgaben des Dozenten vom 18.12.2026,
+Formelblatt (Stand 10.12.2026) und gekennzeichnete Arbeitsregeln. Gerechnet wird ausschließlich im Rechenkern
+(`calc/`). Quellenverweise erscheinen in der Oberfläche nur unter „Details für Prüfer“.
 """
 from __future__ import annotations
 
@@ -11,78 +11,131 @@ from dataclasses import dataclass
 from typing import Optional
 
 # --------------------------------------------------------------------------- Bestätigungsstatus
-ST_FB = "Formelblatt 10.12.2026 – Status „proposed“ (noch nicht von Emma/Maik freigegeben)"
-ST_CONFIRMED = "Entscheidung vom 10.12.2026 (Formelblatt Abschn. 8) – „confirmed“"
-ST_RULE = "App-Arbeitsregel – „proposed“ (docs/decisions.md), nicht fachlich freigegeben"
-ST_OPEN = "offene fachliche Frage"
+ST_PROF = "Vorgabe des Dozenten (18.12.2026)"
+ST_FB = "Formelblatt 10.12.2026"
+ST_CONFIRMED = "Teamentscheidung (Formelblatt Abschn. 8)"
+ST_RULE = "Arbeitsregel der App – vom Team zu prüfen"
 ST_REPORTED = "berichteter Rohwert (keine Definition der App)"
 
 FB = "Formelblatt 10.12.2026"
+PROF = "E-Mail des Dozenten vom 18.12.2026"
+
+
+@dataclass(frozen=True)
+class MethodItem:
+    topic: str
+    rule: str
+    reason: str
+    status: str
+
+
+METHODOLOGY: list[MethodItem] = [
+    MethodItem("Analysezeitraum", "Geschäftsjahr des hochgeladenen Berichts (t) und Vorjahr (t−1) aus demselben Bericht. "
+               "Kein fest eingestelltes Jahr.", "Analysezeitraum ist immer der des hochgeladenen Geschäftsberichts.",
+               ST_PROF),
+    MethodItem("Bestandsgrößen", "Alle Kennzahlen mit Bilanzwerten verwenden Jahresendwerte (31.12.), auch das "
+               "Kundenziel F4; keine Durchschnittswerte, daher kein Vorjahresbericht nötig.",
+               "Durchschnittswerte bräuchten den Vorjahresbericht; das wäre zu komplex.", ST_PROF),
+    MethodItem("Liquiditätsgrad 2 (F2)", "Eine Definition im gesamten Tool: monetäres Umlaufvermögen (flüssige Mittel, "
+               "kurzfristige Finanzanlagen/Wertpapiere, Forderungen LuL, sonstige kurzfristige (finanzielle) "
+               "Vermögenswerte, Ertragsteuerforderungen) / kurzfristiges Fremdkapital bilanzanalytisch (einschließlich "
+               "kurzfristiger Rückstellungen, Minderheitenergebnis und Dividende).",
+               "Kurzfristige Finanzanlagen dürfen einbezogen werden; eine Definition ist zu wählen und einheitlich zu "
+               "verwenden. Nenner wie Formelblatt (Teamentscheidung); die Bundesbank rechnet ohne Rückstellungen – "
+               "im Branchenvergleich als Einschränkung genannt.", ST_PROF + " / Teamentscheidung"),
+    MethodItem("Stille Reserven und Lasten bei Finanzinstrumenten", "Pflichtschritt: Für Finanzverbindlichkeiten zu "
+               "fortgeführten Anschaffungskosten gilt Buchwert − beizulegender Zeitwert (positiv = stille Reserve: "
+               "+ EK, − FK; negativ = stille Last). Für finanzielle Vermögenswerte zu fortgeführten Anschaffungskosten "
+               "gilt Zeitwert − Buchwert (+ AV, + EK). Werte aus der Anhangtabelle nach IFRS 7. Latente Steuern auf die "
+               "Korrektur werden vereinfachend nicht gebildet.",
+               "Die Datenaufbereitung muss verpflichtend erfolgen. Fehlen die Angaben, gilt der Schritt als „nicht "
+               "ermittelbar“; das Ergebnis wird als vorläufig gekennzeichnet und nie mit 0 gleichgesetzt.",
+               ST_PROF + " / Teamentscheidung"),
+    MethodItem("Weitere Datenaufbereitung", "Goodwill und aktive latente Steuern werden gegen das EK gekürzt (zeigt "
+               "die Bilanz den Goodwill nur innerhalb der immateriellen Vermögenswerte, wird er aus dem Anhang erfasst; "
+               "bis dahin ist das Ergebnis vorläufig); "
+               "Dividendenvorschlag und Ergebnisanteil der Minderheiten werden ins kurzfristige FK umgegliedert. Jede "
+               "Korrektur hat eine Gegenbuchung; Kontrolle AV + UV = EK + FK (±2 Mio.).", "Vorlesung, Formelblatt Abschn. 2",
+               ST_FB),
+    MethodItem("Erfolgsspaltung A–D", "Ausgangswerte: A = Betriebsergebnis (EBIT) laut GuV; B = ausgewiesenes "
+               "Finanzergebnis (Saldo, einschließlich sonstiges Finanzergebnis), nur ohne Saldo Finanzerträge − "
+               "Finanzaufwendungen. Außerplanmäßige Wertminderungen auf AV -> C; Wertaufholungen und Auflösungen von "
+               "Rückstellungen -> D; Wertminderungen auf Vorräte/Forderungen vorzeichenabhängig (Aufwand -> C, Ertrag -> "
+               "D); Ergebnis aus Hyperinflation (IAS 29) aus B -> D. Jeder Vorschlag wird einzeln bestätigt.",
+               "Formelblatt Abschn. 3; IAS 29 wie Henkel-Excel (Bewertungseffekt ohne Zahlungsfluss). Der Dozent lässt "
+               "zwischen C und D Spielraum, für die Kennzahlen zählen A und B.", ST_FB + " / " + ST_RULE),
+    MethodItem("Zur Veräußerung gehaltene Posten (IFRS 5)", "Vermögenswerte bleiben im UV, aber nicht im monetären UV "
+               "der F2; Schulden bleiben im kurzfristigen FK.", "Q&A der Vorlesung Nr. 5", ST_RULE),
+    MethodItem("Restgrößen", "Weichen Einzelposten und ausgewiesene Zwischensumme um mehr als ±2 Mio. ab, wird eine "
+               "gekennzeichnete Restgröße gebildet statt still auszugleichen.", "Formelblatt Abschn. 0 und 7", ST_RULE),
+    MethodItem("ROI-Baum bei Umsatzkostenverfahren", "Fehlen Kostenarten (Material, Personal), zeigt der Baum die "
+               "Funktionskosten der GuV mit gekennzeichneter Restgröße; Materialaufwand wird nie aus Umsatzkosten "
+               "abgeleitet.", "Formelblatt Abschn. 5 und 7 Nr. 8", ST_RULE),
+    MethodItem("Branchenvergleich", "Bundesbank-Jahresabschlussstatistik (HGB-Einzelabschlüsse, gewogene Durchschnitte); "
+               "die Branchenwerte stammen aus anderen Geschäftsjahren als der Bericht. „Besser/schlechter“ nach der "
+               "Arbeitshypothese der Kennzahl. Die App schlägt die Branche vor, der Mensch wählt.",
+               "Vorgabe Anlage 4 („besser oder schlechter als Branche?“); Vermerk der abweichenden Geschäftsjahre.",
+               ST_PROF + " / " + ST_FB),
+    MethodItem("Farben und Alltagssätze", "Grün = in Richtung der Arbeitshypothese verbessert bzw. besser als die "
+               "Branche, rot = das Gegenteil, ohne Farbe = keine eindeutige Hypothese oder kein Vergleich. Die Sätze "
+               "sind feste Textbausteine, gefüllt mit den Werten des Berichts (keine KI).",
+               "Konzeption Kap. 3.3; keine Schwellenwerte oder Kreditscores.", ST_RULE),
+    MethodItem("KI-Extraktion", "GWDG SAIA (Chat AI), Modell gemma-4-31b-it; die KI liest Werte mit Seite und Textstelle "
+               "aus und schlägt C/D-Zuordnungen über Anhangangaben vor. Jeder Wert wird vom Menschen geprüft und "
+               "bestätigt; ein fehlgeschlagener Aufruf wird nie durch Beispieldaten ersetzt.",
+               "Datenschutz (GWDG-gehostet); Extraktionsqualität des Modells nicht systematisch validiert.", ST_RULE),
+    MethodItem("Nicht in Version 1", "Plausibilitätswarnungen mit Schwellen (z. B. Quotensprung > 50 PP), Kennzahlen "
+               "F6–F10/E6–E8, Kreditscore oder Kreditvotum, HGB-Abschlüsse.", "Umfang Version 1", ST_CONFIRMED),
+]
 
 
 @dataclass(frozen=True)
 class OpenPoint:
+    """Hinweis für Prüfer: Quellenlage und Vorgehen der App (nur unter „Details für Prüfer“ angezeigt)."""
+
     point_id: str
     title: str
     summary: str
     sources: str
+    status: str = ST_RULE
 
 
 OPEN_POINTS: dict[str, OpenPoint] = {p.point_id: p for p in [
-    OpenPoint("OP-F01", "Freigabe des Methodenprofils",
-              "Abschnitte 2–7 des Formelblatts haben den Status „proposed“. Alle darauf beruhenden Ergebnisse sind "
-              "technisch umgesetzt, aber fachlich nicht freigegeben.",
-              f"{FB}, Kopf „Status“ und Abschn. 2–7"),
-    OpenPoint("OP-F02", "F2-Zähler: kurzfristige Finanzanlagen und sonstige kurzfristige Vermögenswerte",
-              "Das Formelblatt zählt kurzfristige Finanzanlagen und sonstige kurzfristige Vermögenswerte zum monetären "
-              "UV. Q&A Nr. 22c: Wertpapiere des UV gehören nicht in den 2. Liquiditätsgrad (erst in den 3.). Die "
-              "Henkel-Excel rechnet ohne Wertpapiere und ohne Vorauszahlungen/RAP. Die App rechnet nach Formelblatt.",
-              f"{FB} Abschn. 2 (monetäres UV), 4.1 F2; Q&A Bilanzanalyse 28.11.2025 Nr. 22c; Henkel-Excel, Blatt "
-              "Analytischebilanz"),
-    OpenPoint("OP-F03", "F2-Nenner: kurzfristige Rückstellungen",
-              "Das Formelblatt verwendet das gesamte kurzfristige FK (einschließlich Rückstellungen). Die "
-              "Bundesbank-Definition (Formelblatt Abschn. 6) zählt Rückstellungen nicht zum Nenner. Die App zeigt "
-              "zusätzlich die Variante F2-BBk (Arbeitsvorschlag).",
-              f"{FB} Abschn. 4.1 F2 und Abschn. 6 F2; Henkel-Excel, Blatt Zeitvergleich F2"),
-    OpenPoint("OP-F04", "F4: Durchschnitt oder Stichtag",
-              "O-3: Durchschnitt, wenn der Bestand t−2 vorliegt, sonst Stichtag. Q&A Nr. 6 (2016): Durchschnitt nur "
-              "für das aktuelle Jahr, Vorjahr mit Stichtagswert. Q&A Nr. 12 (2020): keine Durchschnittswerte. Die App "
-              "folgt O-3 und zeigt F4-S (Stichtag) immer zusätzlich.",
-              f"{FB} Abschn. 0 und 8 (O-3); Q&A Nr. 6 und Nr. 12"),
+    OpenPoint("OP-F01", "Methodenprofil",
+              "Rechenregeln nach Formelblatt; wo die Vorgaben vom 18.12.2026 abweichen, gelten diese.",
+              f"{FB}; {PROF}", ST_PROF),
+    OpenPoint("OP-F02", "F2-Definition",
+              "Eine Definition im gesamten Tool (Zähler mit kurzfristigen Finanzanlagen, Nenner mit kurzfristigen "
+              "Rückstellungen). Q&A Nr. 22c und Henkel-Excel weichen ab; die Bundesbank rechnet ohne Rückstellungen.",
+              f"{PROF}; {FB} Abschn. 2 und 4.1; Q&A Nr. 22c", ST_PROF + " / Teamentscheidung"),
+    OpenPoint("OP-F04", "F4 mit Jahresendwert",
+              "Keine Durchschnittswerte; Jahresendwert wie die Bundesbank. Die frühere Regel (Durchschnitt) ist "
+              "ersetzt.", f"{PROF}; Q&A Nr. 12", ST_PROF),
     OpenPoint("OP-F05", "IFRS-5-Vermögenswerte und -Schulden",
-              "Das Formelblatt (Abschn. 2) nennt zur Veräußerung gehaltene Vermögenswerte nicht. Q&A Nr. 5 verlangt "
-              "ihre Berücksichtigung. App-Arbeitsregel: im UV und in der SBS, nicht im monetären UV der F2; Schulden "
-              "aus Veräußerungsgruppen bleiben im kurzfristigen FK.",
-              f"{FB} Abschn. 2; Q&A Nr. 5; docs/decisions.md"),
+              "Im UV und in der SBS, nicht im monetären UV der F2; Schulden aus Veräußerungsgruppen im kurzfristigen FK.",
+              f"{FB} Abschn. 2; Q&A Nr. 5", ST_RULE),
     OpenPoint("OP-F06", "Wertung im Branchenvergleich",
-              "Das Formelblatt sieht „besser/schlechter“ je Arbeitshypothese vor. P-0002 und CLAUDE.md verlangen "
-              "einen neutralen Abstand ohne unbegründete Ampeln. Die App zeigt nur den rechnerischen Abstand.",
-              f"{FB} Abschn. 0 „Branchenvergleich“; docs/prompt-records/P-0002.md; CLAUDE.md"),
+              "„Besser/schlechter“ je Arbeitshypothese mit Farbe; keine Schwellen.",
+              f"{FB} Abschn. 0; Vorgabe Anlage 4", ST_FB),
     OpenPoint("OP-F07", "Branchendatensätze",
-              "Textil: Formelblatt-Werte (Ausgabe Mai 2025, Bezugsjahr 2022) sind nicht gegen das Original geprüft; "
-              "zusätzlich liegt die Ausgabe Mai 2026 (2022/2023) vor. Henkel: Chemie Mai 2026. Beiersdorf: keine "
-              "Branchenwerte. Welcher Datensatz gilt je Fall?",
-              f"{FB} Abschn. 6; bilanzanalyse/referenzdaten/branchen_bundesbank_v1.csv"),
-    OpenPoint("OP-F08", "Wertminderungen auf AV: Topf C oder D",
-              "Formelblatt: C. Henkel-Excel: D. Laut Formelblatt lässt der Dozent hier Spielraum; A ändert sich nicht.",
-              f"{FB} Abschn. 3; Henkel-Excel, Blatt Erfolgsspaltung"),
-    OpenPoint("OP-F09", "Hyperinflation (IAS 29) in der Erfolgsspaltung",
-              "Das Formelblatt enthält keine Regel. Die Henkel-Excel bucht den IAS-29-Nettoverlust aus B nach D. Die "
-              "App hat keine Standardregel; eine manuelle Umbuchung aus B wird als Methodenabweichung markiert.",
-              f"{FB} Abschn. 3 (Topf B „ohne Korrekturen“); Henkel-Excel, Blatt Erfolgsspaltung"),
-    OpenPoint("OP-F10", "Plausibilitätswarnungen mit Schwellen",
-              "Formelblatt Abschn. 7 Nr. 7 schlägt Warnungen vor (u. a. Quotensprung > 50 PP, „Grenze ist ein "
-              "Vorschlag“). Die App setzt diese Schwellen nicht um, solange sie nicht bestätigt sind.",
-              f"{FB} Abschn. 7 Nr. 7"),
-    OpenPoint("OP-F11", "ROI-Baum: Betriebsaufwand bei Umsatzkostenverfahren",
-              "Das Formelblatt gliedert den Betriebsaufwand nach Kostenarten (Material, Personal, Abschreibungen). "
-              "Fehlen diese Angaben, zeigt die App die Funktionskosten der UKV-GuV mit einer gekennzeichneten "
-              "Restgröße (Arbeitsregel).",
-              f"{FB} Abschn. 5; docs/decisions.md"),
+              "Textilien (Mai 2025 aus dem Formelblatt, nicht gegen das Original geprüft; Mai 2026 geprüft) und "
+              "chemische Erzeugnisse (Mai 2026, geprüft). Weitere Branchen sind nicht hinterlegt.",
+              "bilanzanalyse/referenzdaten/branchen_bundesbank_v1.csv", ST_RULE),
+    OpenPoint("OP-F08", "Wertminderungen auf AV: Topf C",
+              "Standardregel C (Formelblatt); die Henkel-Excel bucht nach D. Topf A ändert sich nicht.",
+              f"{FB} Abschn. 3", ST_RULE),
+    OpenPoint("OP-F09", "Hyperinflation (IAS 29)",
+              "Standardvorschlag aus B nach D (Bewertungseffekt ohne Zahlungsfluss, wie Henkel-Excel); jeder Vorschlag "
+              "wird einzeln bestätigt.", f"{FB} Abschn. 3; Henkel-Excel", ST_RULE),
+    OpenPoint("OP-F10", "Plausibilitätswarnungen mit Schwellen", "Nicht Bestandteil von Version 1.",
+              f"{FB} Abschn. 7 Nr. 7", ST_CONFIRMED),
+    OpenPoint("OP-F11", "ROI-Baum bei Umsatzkostenverfahren",
+              "Funktionskosten mit gekennzeichneter Restgröße, wenn Kostenarten fehlen.", f"{FB} Abschn. 5", ST_RULE),
     OpenPoint("OP-F12", "Restgrößen in der Strukturbilanz",
-              "Das Formelblatt verlangt nur die Kontrolle ±2 Mio. Die App bildet bei größeren Abweichungen zwischen "
-              "Einzelposten und Zwischensumme eine gekennzeichnete Restgröße (Arbeitsregel).",
-              f"{FB} Abschn. 0 und 7; docs/decisions.md"),
+              "Gekennzeichnete Restgröße bei Abweichungen über ±2 Mio.", f"{FB} Abschn. 0 und 7", ST_RULE),
+    OpenPoint("OP-F13", "Stille Reserven/Lasten bei Finanzinstrumenten",
+              "Pflichtschritt; Finanzverbindlichkeiten und finanzielle Vermögenswerte zu fortgeführten AK; fehlende "
+              "Angaben -> nicht ermittelbar, Ergebnis vorläufig.", f"{PROF}; {FB} Abschn. 2", ST_PROF),
 ]}
 
 
@@ -115,7 +168,7 @@ def _c(sign, ref, note=""):
 TERMS: dict[str, TermDef] = {t.term_id: t for t in [
     TermDef("av", "Anlagevermögen (AV) bilanzanalytisch",
             "sonst. immat. VW + Sachanlagen + Nutzungsrechte + langfr. Finanzanlagen + sonst. langfr. fin. VW + "
-            "sonst. langfr. VW (+ stille Reserven AV nur auf Nutzereingabe)",
+            "sonst. langfr. VW + stille Reserven/Lasten finanzieller Vermögenswerte (fortgeführte AK)",
             "Langfristiges Vermögen ohne Geschäfts- oder Firmenwerte und ohne aktive latente Steuern (beide werden "
             "gegen das Eigenkapital gekürzt).",
             f"{FB}, Abschn. 2 „Aktiva“", ST_FB,
@@ -124,7 +177,7 @@ TERMS: dict[str, TermDef] = {t.term_id: t for t in [
              _c("info", "goodwill", "nicht im AV – Kürzung im EK"),
              _c("info", "aktive_lat_steuern", "nicht im AV – Kürzung im EK")),
             ("Nutzungsrechte (IFRS 16) bleiben im AV (Formelblatt Abschn. 2, „bewusst nicht bereinigt“).",),
-            ("OP-F01", "OP-F12"), structure_attr="av"),
+            ("OP-F12", "OP-F13"), structure_attr="av"),
     TermDef("monetaeres_uv", "Monetäres Umlaufvermögen (Formelblatt)",
             "flüssige Mittel + kurzfr. Finanzanlagen + Forderungen LuL + sonst. kurzfr. fin. VW + "
             "Ertragsteuerforderungen + sonst. kurzfr. VW",
@@ -134,54 +187,55 @@ TERMS: dict[str, TermDef] = {t.term_id: t for t in [
             (_c("+", "fluessige_mittel"), _c("+", "kurzfr_finanzanlagen"), _c("+", "ford_lul"),
              _c("+", "sonst_kurzfr_fin_vw"), _c("+", "ertragsteuerforderungen"), _c("+", "sonst_kurzfr_vw"),
              _c("info", "zur_veraeusserung_vw", "nicht im monetären UV (App-Arbeitsregel, OP-F05)")),
-            ("Abweichende Definitionen (Q&A Nr. 22c, Bundesbank, Henkel-Excel) werden nicht stillschweigend "
-             "übernommen.",),
-            ("OP-F02", "OP-F05", "OP-F01"), structure_attr="monetaeres_uv"),
+            ("Einheitliche F2-Definition im gesamten Tool.",),
+            ("OP-F02", "OP-F05"), structure_attr="monetaeres_uv"),
     TermDef("uv", "Umlaufvermögen (UV) bilanzanalytisch",
             "Vorräte + monetäres UV (+ IFRS-5-Vermögenswerte nach App-Arbeitsregel)",
             "Kurzfristiges Vermögen der Strukturbilanz.",
             f"{FB}, Abschn. 2 „Aktiva“; IFRS 5: Q&A Nr. 5 / App-Arbeitsregel", ST_FB,
             (_c("+", "vorraete"), _c("+", "monetaeres_uv"), _c("+", "zur_veraeusserung_vw", "App-Arbeitsregel (OP-F05)")),
-            (), ("OP-F05", "OP-F01"), structure_attr="uv"),
+            (), ("OP-F05",), structure_attr="uv"),
     TermDef("sbs", "Strukturbilanzsumme (SBS)", "AV + UV (Kontrolle: = EK + FK ±2)",
             "Bilanzanalytisches Gesamtkapital nach Kürzung von Goodwill und aktiven latenten Steuern.",
-            f"{FB}, Abschn. 2", ST_FB, (_c("+", "av"), _c("+", "uv")), (), ("OP-F01",), structure_attr="sbs"),
+            f"{FB}, Abschn. 2", ST_FB, (_c("+", "av"), _c("+", "uv")), (), (), structure_attr="sbs"),
     TermDef("dividende", "Dividende für das Geschäftsjahr",
             "ausgewiesene Dividendensumme; sonst ROUND(Dividende je Aktie × Aktienanzahl)",
             "Vorgeschlagene Ausschüttung für das Geschäftsjahr; wird vom EK ins kurzfristige FK umgegliedert. Eine im "
             "Jahr gezahlte Vorjahresdividende ist nicht gemeint.",
-            f"{FB}, Abschn. 2 „Eigenkapital“ und O-5", ST_CONFIRMED,
+            f"{FB}, Abschn. 2 „Eigenkapital“ und Abschn. 8", ST_CONFIRMED,
             (_c("+", "dividendensumme", "vorrangig"), _c("×", "dividende_je_aktie", "Ersatz"),
              _c("×", "aktienanzahl_mio", "Ersatz")),
             ("Rundung des Ersatzwerts kaufmännisch (App-Arbeitsregel).",)),
     TermDef("ek", "Eigenkapital (EK) bilanzanalytisch",
             "EK laut Bilanz − Goodwill − aktive latente Steuern − Minderheitenergebnis − Dividende "
-            "(+ stille Reserven nur auf Nutzereingabe)",
+            "+ stille Reserven/− stille Lasten bei Finanzinstrumenten",
             "Eigenkapital nach Kürzungen; jede Kürzung hat eine Gegenbuchung (Goodwill/latente Steuern gegen AV, "
             "Minderheitenergebnis und Dividende ins kurzfristige FK).",
-            f"{FB}, Abschn. 2 „Eigenkapital“; stille Reserven O-4", ST_FB,
+            f"{FB}, Abschn. 2 „Eigenkapital“; stille Reserven: {PROF}", ST_FB,
             (_c("+", "eigenkapital"), _c("−", "goodwill"), _c("−", "aktive_lat_steuern"),
              _c("−", "ergebnis_minderheiten", "fehlt der Wert: 0 mit Hinweis (Formelblatt Abschn. 0)"),
              _c("−", "dividende")),
-            ("Stille Reserven/Lasten werden nur angesetzt, wenn die Nutzerin sie eingibt (O-4, confirmed).",),
-            ("OP-F01",), structure_attr="ek"),
+            ("Stille Reserven/Lasten werden verpflichtend ermittelt; fehlende Angaben machen das Ergebnis vorläufig.",),
+            ("OP-F13",), structure_attr="ek"),
     TermDef("langfr_fk", "Langfristiges Fremdkapital bilanzanalytisch",
-            "langfristige Schulden laut Bilanz − stille Reserven langfr. Finanzverbindlichkeiten (nur Nutzereingabe)",
+            "langfristige Schulden laut Bilanz − stille Reserven langfr. Finanzverbindlichkeiten",
             "Langfristige Schulden einschließlich Pensionsrückstellungen und Leasingverbindlichkeiten.",
-            f"{FB}, Abschn. 2 „Fremdkapital“", ST_FB, (_c("+", "langfr_passiva"),), (), ("OP-F01",),
+            f"{FB}, Abschn. 2 „Fremdkapital“", ST_FB,
+            (_c("+", "langfr_passiva"), _c("−", "finverb_lang_buchwert", "Buchwert − Zeitwert"),
+             _c("info", "finverb_lang_zeitwert")), (), ("OP-F13",),
             structure_attr="langfr_fk"),
     TermDef("kurzfr_fk", "Kurzfristiges Fremdkapital bilanzanalytisch",
             "kurzfristige Schulden laut Bilanz + Minderheitenergebnis + Dividende − stille Reserven kurzfr. "
-            "Finanzverbindlichkeiten (nur Nutzereingabe)",
+            "Finanzverbindlichkeiten",
             "Kurzfristige Schulden einschließlich kurzfristiger Rückstellungen und Schulden aus Veräußerungsgruppen, "
             "erhöht um die aus dem EK umgegliederten Beträge. Nenner der F2 nach Formelblatt.",
             f"{FB}, Abschn. 2 „Fremdkapital“", ST_FB,
             (_c("+", "kurzfr_passiva"), _c("+", "ergebnis_minderheiten"), _c("+", "dividende"),
-             _c("info", "kurzfr_rueckstellungen", "im Wert enthalten; BBk-Definition ohne (OP-F03)"),
-             _c("info", "schulden_veraeusserung", "im Wert enthalten (OP-F05)")),
-            (), ("OP-F03", "OP-F05", "OP-F01"), structure_attr="kurzfr_fk"),
+             _c("info", "kurzfr_rueckstellungen", "im Wert enthalten; Bundesbank-Definition ohne"),
+             _c("info", "schulden_veraeusserung", "im Wert enthalten")),
+            (), ("OP-F02", "OP-F05"), structure_attr="kurzfr_fk"),
     TermDef("fk", "Fremdkapital (FK) bilanzanalytisch", "langfristiges FK + kurzfristiges FK", "",
-            f"{FB}, Abschn. 2", ST_FB, (_c("+", "langfr_fk"), _c("+", "kurzfr_fk")), (), ("OP-F01",),
+            f"{FB}, Abschn. 2", ST_FB, (_c("+", "langfr_fk"), _c("+", "kurzfr_fk")), (), (),
             structure_attr="fk"),
     TermDef("topf_a", "Topf A – ordentlicher Betriebserfolg",
             "Betriebsergebnis laut GuV − Erträge, die nach C/D umgebucht werden + Aufwendungen, die nach C umgebucht "
@@ -191,22 +245,22 @@ TERMS: dict[str, TermDef] = {t.term_id: t for t in [
             f"{FB}, Abschn. 3", ST_FB,
             (_c("+", "betriebsergebnis"), _c("info", "umbuchungen", "siehe Umbuchungsregister")),
             ("Die Zuordnung zwischen C und D ändert A nicht (Formelblatt Abschn. 3).",),
-            ("OP-F01", "OP-F08"), split_attr="a"),
+            ("OP-F08",), split_attr="a"),
     TermDef("topf_b", "Topf B – Finanz- und Verbunderfolg", "Finanzerträge − Finanzaufwendungen (ohne Korrekturen)",
             "Finanzergebnis laut GuV. Liegen die Einzelwerte nicht vor, nutzt die App das ausgewiesene Finanzergebnis.",
             f"{FB}, Abschn. 3", ST_FB,
             (_c("+", "finanzertraege"), _c("−", "finanzaufwendungen"), _c("info", "finanzergebnis", "Ersatz (Saldo)")),
-            (), ("OP-F01", "OP-F09"), split_attr="b"),
+            (), ("OP-F09",), split_attr="b"),
 ]}
 
 # Rohwerte mit besonderen Abgrenzungen (Originalbezeichnungen sind keine Gleichsetzungen)
 FIELD_NOTES: dict[str, tuple[str, str]] = {
     "zinsaufwand": ("Nur Zinsaufwendungen einschließlich Leasingzinsen laut Anhang; nie der Finanzaufwand insgesamt.",
-                    f"{FB}, Abschn. 1 und O-6 ({ST_CONFIRMED})"),
-    "jahresergebnis": ("Konzernergebnis laut GuV (einschließlich Minderheiten).", f"{FB}, O-1 ({ST_CONFIRMED})"),
+                    f"{FB}, Abschn. 1 und 8 ({ST_CONFIRMED})"),
+    "jahresergebnis": ("Konzernergebnis laut GuV (einschließlich Minderheiten).", f"{FB}, Abschn. 8 ({ST_CONFIRMED})"),
     "abschreibungen_netto": ("Abschreibungen und Wertminderungen abzüglich Wertaufholungen.", f"{FB}, Abschn. 1 ({ST_FB})"),
     "fluessige_mittel": ("Zahlungsmittel und Zahlungsmitteläquivalente; in F3 ohne kurzfristige Finanzanlagen.",
-                         f"{FB}, O-2 ({ST_CONFIRMED})"),
+                         f"{FB}, Abschn. 8 ({ST_CONFIRMED})"),
     "materialaufwand": ("Materialaufwand nach Kostenarten aus dem Anhang; nicht aus Umsatz- oder Vertriebskosten "
                         "ableiten.", f"{FB}, Abschn. 7 Nr. 8 ({ST_FB})"),
 }
@@ -221,29 +275,25 @@ class MetricTrace:
 
 
 METRIC_TRACE: dict[str, MetricTrace] = {
-    "eigenkapitalquote_bereinigt": MetricTrace(("ek", "sbs"), ST_FB, ("OP-F01",), f"{FB}, Abschn. 4.1 F1 (F. 90)"),
-    "liquiditaet_2_formelblatt": MetricTrace(("monetaeres_uv", "kurzfr_fk"), ST_FB + "; Definition strittig",
-                                             ("OP-F02", "OP-F03", "OP-F05", "OP-F01"), f"{FB}, Abschn. 4.1 F2 (F. 102)"),
+    "eigenkapitalquote_bereinigt": MetricTrace(("ek", "sbs"), ST_FB, ("OP-F13",), f"{FB}, Abschn. 4.1 F1 (F. 90)"),
+    "liquiditaet_2_formelblatt": MetricTrace(("monetaeres_uv", "kurzfr_fk"), ST_PROF + " / Teamentscheidung",
+                                             ("OP-F02", "OP-F05"), f"{FB}, Abschn. 4.1 F2 (F. 102); {PROF}"),
     "schuldentilgungsfaehigkeit": MetricTrace(("jahresergebnis", "abschreibungen_netto", "fk", "fluessige_mittel"),
-                                              ST_FB + "; Jahresergebnis O-1 und flüssige Mittel O-2 confirmed",
-                                              ("OP-F01",), f"{FB}, Abschn. 4.1 F3 (F. 96), O-1, O-2"),
-    "kundenziel_durchschnitt": MetricTrace(("ford_lul", "umsatz"), ST_CONFIRMED + " (O-3); Quellenkonflikt",
-                                           ("OP-F04",), f"{FB}, Abschn. 4.1 F4 (F. 82), O-3"),
-    "kundenziel_stichtag": MetricTrace(("ford_lul", "umsatz"), ST_CONFIRMED + " (O-3: Ersatz/Branchenvergleich)",
-                                       ("OP-F04",), f"{FB}, Abschn. 4.1 F4 und O-3"),
-    "anlagedeckung": MetricTrace(("ek", "langfr_fk", "av"), ST_FB, ("OP-F01",), f"{FB}, Abschn. 4.1 F5 (F. 73)"),
-    "umsatzveraenderung": MetricTrace(("umsatz",), ST_FB, ("OP-F01",), f"{FB}, Abschn. 4.1 E1 (F. 117)"),
-    "zinsaufwandsquote": MetricTrace(("zinsaufwand", "umsatz"), ST_FB + "; Zinsaufwand O-6 confirmed", ("OP-F01",),
-                                     f"{FB}, Abschn. 4.1 E2 (F. 158), O-6"),
-    "gesamtkapitalrentabilitaet": MetricTrace(("jahresergebnis", "zinsaufwand", "sbs"), ST_FB, ("OP-F01",),
+                                              ST_FB + "; Jahresergebnis und flüssige Mittel: Teamentscheidung", (),
+                                              f"{FB}, Abschn. 4.1 F3 (F. 96) und Abschn. 8"),
+    "kundenziel": MetricTrace(("ford_lul", "umsatz"), ST_PROF + " (Jahresendwert)", ("OP-F04",),
+                              f"{FB}, Abschn. 4.1 F4 (F. 82); {PROF}"),
+    "anlagedeckung": MetricTrace(("ek", "langfr_fk", "av"), ST_FB, ("OP-F13",), f"{FB}, Abschn. 4.1 F5 (F. 73)"),
+    "umsatzveraenderung": MetricTrace(("umsatz",), ST_FB, (), f"{FB}, Abschn. 4.1 E1 (F. 117)"),
+    "zinsaufwandsquote": MetricTrace(("zinsaufwand", "umsatz"), ST_FB + "; Zinsaufwand: Teamentscheidung", (),
+                                     f"{FB}, Abschn. 4.1 E2 (F. 158) und Abschn. 8"),
+    "gesamtkapitalrentabilitaet": MetricTrace(("jahresergebnis", "zinsaufwand", "sbs"), ST_FB, (),
                                               f"{FB}, Abschn. 4.1 E3 (F. 152)"),
-    "umsatzrentabilitaet_vereinfacht": MetricTrace(("ergebnis_vor_steuern", "umsatz"), ST_FB, ("OP-F01",),
+    "umsatzrentabilitaet_vereinfacht": MetricTrace(("ergebnis_vor_steuern", "umsatz"), ST_FB, (),
                                                    f"{FB}, Abschn. 4.1 E4 (F. 156)"),
-    "umsatzrentabilitaet_bereinigt": MetricTrace(("topf_a", "umsatz"), ST_FB, ("OP-F01", "OP-F08"),
-                                                 f"{FB}, Abschn. 4.2 E5 (Kap. 31/35), O-8"),
-    "roi": MetricTrace(("topf_a", "sbs"), ST_FB, ("OP-F01", "OP-F11"), f"{FB}, Abschn. 5 (Folie 180)"),
-    "liquiditaet_2_bbk_naehe": MetricTrace(("monetaeres_uv", "kurzfr_passiva", "kurzfr_rueckstellungen"), ST_RULE,
-                                           ("OP-F03", "OP-F02"), "App-Arbeitsvorschlag (docs/decisions.md)"),
+    "umsatzrentabilitaet_bereinigt": MetricTrace(("topf_a", "umsatz"), ST_FB, ("OP-F08",),
+                                                 f"{FB}, Abschn. 4.2 E5 (Kap. 31/35)"),
+    "roi": MetricTrace(("topf_a", "sbs"), ST_FB, ("OP-F11",), f"{FB}, Abschn. 5 (Folie 180)"),
 }
 
 

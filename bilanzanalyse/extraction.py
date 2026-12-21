@@ -48,7 +48,7 @@ from .pdf_reader import PdfDocument
 from .units import normalize_unit_text
 
 PROMPT_VERSION = "extraction_v2"
-SCHEMA_VERSION = "schema_v2"
+SCHEMA_VERSION = "schema_v3"
 MAX_NOTE_PAGES = 12
 MAX_CHARS_PER_CALL = 160_000  # Textmengenbegrenzung je Aufruf
 

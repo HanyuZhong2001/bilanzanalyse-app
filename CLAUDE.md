@@ -28,7 +28,7 @@
 - Prüfe Einheiten, Nenner null, fehlende Eingaben, Summen unter Rundungstoleranz und gültige Zeitbezüge. Abweichende Vorjahreswerte können Restatements sein; behandle sie zunächst als Prüfhinweis.
 
 ## Umsetzung und Prüfung
-- Halte den ersten Durchlauf klein, aber tatsächlich funktionsfähig: echter PDF-Upload, Extraktionsversuch, prüfbare Daten, freigegebene Kennzahlen und Ergebnisansicht.
+- Ablauf und Navigation folgen den fünf Schritten der Konzeption (Seminararbeit Kap. 3.3, Abbildung 1); bei Konflikten gelten zuerst die schriftlichen Vorgaben des Dozenten (18.12.2026), dann Abbildung 1.
 - Erhalte den vollständigen Bericht als Eingang. Suche relevante Seiten und teile nötigenfalls auf; dokumentiere, welche Abschnitte geprüft wurden.
 - Beispielmodus und Live-Extraktion müssen unterscheidbar sein. Ein ausgefallener API-Aufruf darf nicht still durch Beispieldaten ersetzt werden.
 - Halte Eingaben und Bestätigungen je Streamlit-Sitzung getrennt; keine global geteilten Nutzerdateien oder Bestätigungszustände.
@@ -36,13 +36,12 @@
 - Führe für geänderte Rechenregeln gezielte Referenz- und Randfallprüfungen durch; teste neue Extraktionsprompts gegen einen festen kleinen Testbestand.
 - Nach einer Aufgabe: geänderte Dateien, tatsächlich durchgeführte Prüfungen, Ergebnis und offene Punkte berichten. Behaupte keine bestandenen Tests ohne Ausführung.
 
-## Zusammenarbeit und Promptprotokoll
+## Zusammenarbeit und Dokumentation
 - Gemeinsame Entscheidungen stehen in docs/decisions.md. Status confirmed, proposed und open sind getrennt zu halten.
-- Vor einer wesentlichen Umsetzung den Originalauftrag und verwendete Kontextdateien in einem neuen docs/prompt-records/P-XXXX.md wortgetreu festhalten.
-- Danach docs/prompt-log.csv um eine kompakte Zeile ergänzen: Person, Datum, Oberfläche, Modell soweit bekannt, Ziel, Versionen, Änderung, Test und Ergebnis.
-- Bewahre zentrale Antworten beziehungsweise einen Sitzungs-Export zusätzlich auf. Wörtliche Prompts nicht durch eine nachträgliche Zusammenfassung ersetzen.
+- Ein Prompt-Protokoll ist laut Dozent (E-Mail vom 18.12.2026) nicht erforderlich; keine neuen docs/prompt-records/P-XXXX.md und keine Zeilen in docs/prompt-log.csv mehr anlegen. Bestehende Einträge bleiben unverändert.
+- Methodik und bewusst getroffene Entscheidungen werden an einer Stelle in der App dokumentiert (bilanzanalyse/definitions.py, METHODOLOGY).
 - App-interne Extraktionsprompts erhalten eigene Versionsdateien. Referenzlösungen zurückgehaltener Prüffälle dürfen nicht an die zu prüfende Extraktion übergeben werden.
-- Speichere keine API-Schlüssel, Zugangstoken oder privaten Nachrichten im Promptprotokoll. Lokale Rohtranskripte gehören nach .local/sessions und nicht automatisch ins Git.
+- Speichere keine API-Schlüssel, Zugangstoken oder privaten Nachrichten in Dokumentation oder Git. Lokale Rohtranskripte gehören nach .local/sessions und nicht automatisch ins Git.
 
 ## Arbeitsrechte und Secrets
 - Routinearbeiten innerhalb des beauftragten Projekts selbstständig durchführen: lesen, bearbeiten, Abhängigkeiten im Projekt installieren, lokal starten, testen und lokale Commits erstellen.

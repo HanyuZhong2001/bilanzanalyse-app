@@ -90,10 +90,14 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.saia_model(), "aus-secrets")
 
     def test_defaults_and_priority(self):
-        with mock.patch.dict(os.environ, {"LLM_PROVIDER": "", "SAIA_MODEL": "", "GWDG_API_KEY": ""}, clear=False):
+        with mock.patch.dict(os.environ, {"LLM_PROVIDER": "", "SAIA_MODEL": "", "GWDG_API_KEY": "", "SAIA_TIMEOUT": "",
+                                          "SAIA_MAX_TOKENS": ""}, clear=False), \
+                mock.patch.object(config, "_secrets_value", return_value=None):
             self.assertEqual(config.provider(), "saia")
             self.assertEqual(config.saia_base_url(), "https://chat-ai.academiccloud.de/v1")
-            self.assertEqual(config.saia_model(), "qwen3.6-35b-a3b")
+            self.assertEqual(config.saia_model(), "gemma-4-31b-it")
+            self.assertEqual(config.saia_timeout(), 1000.0)
+            self.assertEqual(config.saia_max_tokens(), 32000)
             self.assertIsNone(config.gwdg_api_key())
             self.assertIn("GWDG_API_KEY", config.config_problem())
         with mock.patch.dict(os.environ, {"GWDG_API_KEY": "DEIN_GWDG_API_KEY"}):
@@ -349,8 +353,8 @@ class DefinitionTraceTests(unittest.TestCase):
         self.assertEqual(plus, ["fluessige_mittel", "kurzfr_finanzanlagen", "ford_lul", "sonst_kurzfr_fin_vw",
                                 "ertragsteuerforderungen", "sonst_kurzfr_vw"])
         self.assertEqual(muv.values[2024], "6.916")
-        self.assertIn("proposed", tv.header["Bestätigungsstatus"])
-        self.assertTrue({"OP-F02", "OP-F03"} <= {p.point_id for p in tv.open_points})
+        self.assertIn("Vorgabe des Dozenten", tv.header["Bestätigungsstatus"])
+        self.assertIn("OP-F02", {p.point_id for p in tv.open_points})
         row = next(r for r in tv.raw if r.field_id == "ford_lul" and r.year == 2024)
         self.assertEqual(row.used, "2.413")
         self.assertTrue(row.printed_page)
@@ -382,7 +386,7 @@ class DefinitionTraceTests(unittest.TestCase):
 
         text = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(
             build_pdf(self.case, self.res))).pages).split())
-        for needle in ("Definitionsquelle", "Monetäres Umlaufvermögen", "OP-F02", "Offene fachliche Fragen"):
+        for needle in ("Definitionsquelle", "Monetäres Umlaufvermögen", "Hinweise für Prüfer", "F2-Definition"):
             self.assertIn(needle, text)
 
 

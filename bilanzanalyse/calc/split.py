@@ -84,9 +84,9 @@ def rule_amount(rc: Reclassification, inp: Inputs) -> tuple[Optional[float], str
         return -v, rc.to_pot, ""
     # netto: Aufwand (+) -> C mit −Wert; Ertrag (−) -> D mit +|Wert|
     if v > 0:
-        return -v, "C", "Aufwand -> C"
+        return -v, "C", f"Wert {v:+,.0f}: Aufwand im Jahr -> C"
     if v < 0:
-        return -v, "D", "Ertrag aus Auflösung/Reduzierung -> D"
+        return -v, "D", f"Wert {v:+,.0f}: Ertrag aus Auflösung/Reduzierung -> D"
     return 0.0, rc.to_pot, "Betrag 0"
 
 
@@ -97,12 +97,18 @@ def compute_split(case: AnalysisCase, inp: Inputs, year: int, profile: MethodPro
     ebt = inp.get("ergebnis_vor_steuern", year)
     res.ebt = ebt.value
     res.a_reported = be.value
-    if fe.value is not None and fa.value is not None:
-        res.b_reported = fe.value - abs(fa.value)
-        res.b_source = "Finanzerträge − Finanzaufwendungen"
-    elif fer.value is not None:
+    fe_fa = fe.value - abs(fa.value) if fe.value is not None and fa.value is not None else None
+    if fer.value is not None:
+        # Vorrang: ausgewiesenes Finanzergebnis. Es enthält alle Bestandteile zwischen EBIT und EBT
+        # (z. B. sonstiges Finanzergebnis, Nettozinsaufwand Pensionen, IAS 29) – sonst fehlt ein Teil von B.
         res.b_reported = fer.value
-        res.b_source = "ausgewiesenes Finanzergebnis (Saldo; Einzelwerte nicht erfasst)"
+        res.b_source = "ausgewiesenes Finanzergebnis (Saldo laut GuV)"
+        if fe_fa is not None and abs(fe_fa - fer.value) > profile.tolerance_split:
+            res.b_source += (f"; Finanzerträge − Finanzaufwendungen = {fe_fa:,.0f} – Differenz {fer.value - fe_fa:+,.0f} "
+                             "= weitere Bestandteile des Finanzergebnisses (z. B. sonstiges Finanzergebnis)")
+    elif fe_fa is not None:
+        res.b_reported = fe_fa
+        res.b_source = "Finanzerträge − Finanzaufwendungen"
     else:
         res.missing["B"] = describe_missing([r for r in (fe, fa, fer) if r.value is None])
     if be.value is None:
@@ -168,7 +174,7 @@ def compute_split(case: AnalysisCase, inp: Inputs, year: int, profile: MethodPro
                             ba -= amount
                 if rc.method_deviation:
                     res.deviations.append(f"{rc.rid}: Umbuchung {rc.from_pot} -> {to_pot} ({rc.issue}) – dokumentierte "
-                                          "Methodenabweichung vom Formelblatt-Standard")
+                                          "Methodenabweichung von den Standardregeln")
         res.entries.append(AppliedReclass(rc, amount, to_pot, applied, note))
     if be.value is None:
         pots["A"] = None
@@ -201,7 +207,7 @@ def propose_standard_reclasses(case: AnalysisCase, inp: Inputs, years: list[int]
             to_pot = rule.to_pot if rule.to_pot != "C/D" else ("C" if ref.value > 0 else "D")
             case.reclassifications.append(Reclassification(
                 rid=f"U-{year}-{len([r for r in case.reclassifications if r.year == year]) + 1:02d}",
-                year=year, issue=rule.issue, from_pot="A", to_pot=to_pot, pl_area=rule.pl_area,
+                year=year, issue=rule.issue, from_pot=rule.from_pot, to_pot=to_pot, pl_area=rule.pl_area,
                 field_id=rule.field_id, rule=rule.rule_id, evidence=ref.source, reason=rule.reason, status=status,
                 origin=origin, ambiguous=rule.ambiguous))
             n += 1

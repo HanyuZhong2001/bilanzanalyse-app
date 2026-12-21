@@ -13,7 +13,7 @@ from typing import Optional
 from ..methods import MethodProfile, get_profile
 from ..models import AnalysisCase
 from .inputs import Inputs
-from .ratios import CORE_METRIC_IDS, METRIC_BY_ID, METRICS, Ctx, MetricResult, compute_metric, f4_primary
+from .ratios import CORE_METRIC_IDS, METRIC_BY_ID, METRICS, Ctx, MetricResult, compute_metric
 from .roi import RoiTree, build_roi
 from .split import SplitResult, compute_split
 from .structure import Control, StructureResult, compute_structure
@@ -55,6 +55,15 @@ class AnalysisResult:
     def open_reclass_count(self) -> int:
         return sum(self.splits[y].n_proposed for y in self.years if y in self.splits)
 
+    def reserves_open(self) -> dict[int, list[str]]:
+        """Nicht ermittelbare stille Reserven/Lasten je Jahr (Ergebnis dann vorläufig)."""
+        return {y: self.structures[y].reserves_open for y in self.years
+                if y in self.structures and self.structures[y].reserves_open}
+
+    def goodwill_open(self) -> list[int]:
+        """Jahre, in denen der Goodwill nur in einer Sammelposition enthalten ist (Ergebnis vorläufig)."""
+        return [y for y in self.years if y in self.structures and self.structures[y].goodwill_open]
+
     def assumptions(self) -> list[str]:
         out = []
         for y in self.years:
@@ -73,6 +82,7 @@ def case_fingerprint(case: AnalysisCase) -> str:
         "meta": {k: m.value for k, m in case.meta.items()},
         "profile": case.method_profile_id,
         "sel": case.selected_metrics,
+        "ind": case.industry_dataset,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -92,10 +102,6 @@ def analyze(case: AnalysisCase) -> AnalysisResult:
         for y in years:
             ctx = Ctx(inp, y, res.structures, res.splits, profile)
             res.metrics[m.metric_id][y] = compute_metric(m, ctx)
-    # O-3: Hauptwert F4 = Durchschnitt, sonst gekennzeichneter Stichtagsersatz
-    for y in years:
-        res.metrics["kundenziel_durchschnitt"][y] = f4_primary(res.metrics["kundenziel_durchschnitt"][y],
-                                                               res.metrics["kundenziel_stichtag"][y])
     for y in years:
         res.roi[y] = build_roi(inp, y, res.structures[y], res.splits[y], profile)
     res.selected = [m for m in res.selected if m in METRIC_BY_ID]

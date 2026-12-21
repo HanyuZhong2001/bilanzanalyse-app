@@ -8,7 +8,7 @@ import streamlit as st
 
 from ..calc.structure import Control, Line
 from ..fmt import amount
-from ..models import MODE_DEMO, MODE_TEST, AnalysisCase
+from ..models import MODE_DEMO, MODE_TABLE, MODE_TEST, AnalysisCase
 
 
 def apply_delta(records: list[dict], delta: dict, columns: list[str]) -> list[dict]:
@@ -38,6 +38,9 @@ def mode_banner(case: Optional[AnalysisCase]) -> None:
         st.markdown('<div class="ba-demobanner">Demofall adidas 2024 – hinterlegte Beispieldaten. Keine PDF-Extraktion, '
                     'kein API-Aufruf. Berechnet mit demselben Rechenkern wie eigene Berichte.</div>',
                     unsafe_allow_html=True)
+    elif case.mode == MODE_TABLE:
+        st.markdown('<div class="ba-demobanner">Rohwerte aus Excel-/CSV-Vorlage importiert – keine PDF-Extraktion, '
+                    'keine Originalbelege aus dem Bericht.</div>', unsafe_allow_html=True)
     elif case.mode == MODE_TEST:
         st.markdown('<div class="ba-testbanner">TESTDATENSATZ – simulierte Werte eines fiktiven Unternehmens.</div>',
                     unsafe_allow_html=True)
