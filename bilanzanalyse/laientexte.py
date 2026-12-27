@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .calc.ratios import METRIC_BY_ID
-from .fmt import metric_value
+from .fmt import growth_text, metric_value, ref_value
 
 TEXT_STATUS = "Entwurf – Formulierungen werden vom Team geprüft"
 
@@ -71,13 +71,10 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "branche_besser": "Mit {wert_t} liegt sie über dem Branchenwert von {branche_wert}.",
         "branche_schlechter": "Mit {wert_t} liegt sie unter dem Branchenwert von {branche_wert}.",
     },
-    "umsatzveraenderung": {
-        "bedeutung": "Wie stark der Umsatz gegenüber dem Vorjahr gewachsen ist (Faktor; 1,05 = +5 %).",
-        T_BETTER: "Die {kennzahl} ist von {wert_t1} auf {wert_t} gestiegen. Der Umsatz wächst schneller als im Vorjahr.",
-        T_WORSE: "Die {kennzahl} ist von {wert_t1} auf {wert_t} gesunken. Der Umsatz wächst langsamer als im Vorjahr "
-                 "oder schrumpft.",
-        "branche_besser": "Das Wachstum liegt über dem Branchenwert von {branche_wert}.",
-        "branche_schlechter": "Das Wachstum liegt unter dem Branchenwert von {branche_wert}.",
+    "umsatzveraenderung": {   # Sätze bildet `_growth_sentence` (Wachstum/Rückgang in %)
+        "bedeutung": "Wie stark der Umsatz gegenüber dem Vorjahr gewachsen oder gesunken ist.",
+        "branche_besser": "In der Branche waren es {branche_wert}; das Unternehmen entwickelt sich besser.",
+        "branche_schlechter": "In der Branche waren es {branche_wert}; das Unternehmen entwickelt sich schlechter.",
     },
     "zinsaufwandsquote": {
         "bedeutung": "Welcher Teil des Umsatzes für Zinsen ausgegeben wird.",
@@ -117,11 +114,19 @@ TEMPLATES: dict[str, dict[str, str]] = {
                  "ertragreich eingesetzt.",
     },
 }
+# Bezeichnung im Satz (nach Artikel) und Kurzname ohne Kennungscode
+SENTENCE_NAMES = {
+    "eigenkapitalquote_bereinigt": "bereinigte Eigenkapitalquote",
+    "kundenziel": "Kundenziel",
+    "umsatzrentabilitaet_vereinfacht": "vereinfachte Umsatzrentabilität",
+    "umsatzrentabilitaet_bereinigt": "bereinigte Umsatzrentabilität",
+}
+LIMITED_SENTENCE = " Der Vergleich ist nur eingeschränkt aussagekräftig, weil die Bundesbank anders abgrenzt."
 DEFAULT_SENTENCES = {
-    T_SAME: "Die Kennzahl {kennzahl} ist mit {wert_t} gegenüber dem Vorjahr unverändert.",
-    T_NEUTRAL: "Die Kennzahl {kennzahl} hat sich von {wert_t1} auf {wert_t} verändert; eine Richtung „besser/schlechter“ "
+    T_SAME: "Die Kennzahl „{kennzahl}“ ist mit {wert_t} gegenüber dem Vorjahr unverändert.",
+    T_NEUTRAL: "Die Kennzahl „{kennzahl}“ hat sich von {wert_t1} auf {wert_t} verändert; eine Richtung „besser/schlechter“ "
                "ist hier nicht festgelegt.",
-    T_NONE: "Für {kennzahl} ist kein Vergleich mit dem Vorjahr möglich (Wert fehlt oder ist nicht vergleichbar).",
+    T_NONE: "Für die Kennzahl „{kennzahl}“ ist kein Vergleich mit dem Vorjahr möglich (Wert fehlt oder ist nicht vergleichbar).",
 }
 
 
@@ -134,6 +139,31 @@ class LayView:
     meaning: str
     branch_judgement: Optional[str] = None
     branch_color: str = GREY
+
+
+def sentence_name(metric_id: str) -> str:
+    return SENTENCE_NAMES.get(metric_id, METRIC_BY_ID[metric_id].name)
+
+
+def _growth_sentence(cur, prev) -> str:
+    """„Der Umsatz ist um 10,5 % gestiegen (Vorjahr: −4,8 %).“ – fester Text aus den beiden Wachstumsraten."""
+    if cur is None or not cur.available:
+        return ""
+    g = cur.value - 1
+    head = ("Der Umsatz ist gegenüber dem Vorjahr unverändert" if round(g * 100, 1) == 0 else
+            f"Der Umsatz ist um {growth_text(1 + abs(g)).lstrip('+')} {'gestiegen' if g > 0 else 'gesunken'}")
+    if prev is None or not prev.available:
+        return head + ". Eine Vergleichsrate für das Vorjahr fehlt."
+    head += f" (Vorjahr: {growth_text(prev.value)})."
+    d = cur.value - prev.value
+    if abs(d) < 1e-12:
+        return head
+    if d > 0:
+        return head + (" Er wächst stärker als im Vorjahr." if g > 0 and prev.value > 1 else
+                       " Er wächst wieder." if g > 0 else " Der Rückgang ist kleiner als im Vorjahr.")
+    return head + (" Er wächst schwächer als im Vorjahr." if g > 0 else
+                   " Nach Wachstum im Vorjahr schrumpft er." if prev.value > 1 else
+                   " Der Rückgang ist größer als im Vorjahr.")
 
 
 def tendency_key(cur, prev, hypothesis: str) -> str:
@@ -161,18 +191,21 @@ def lay_view(metric_id: str, res, company: str = "", comparison=None) -> LayView
     prev = res.metric(metric_id, res.t1) if res.t1 else None
     key = tendency_key(cur, prev, md.hypothesis)
     tpl = TEMPLATES.get(metric_id, {})
-    values = {"kennzahl": md.name, "unternehmen": company or "Das Unternehmen", "jahr_t": res.t, "jahr_t1": res.t1,
+    values = {"kennzahl": sentence_name(metric_id), "unternehmen": company or "Das Unternehmen", "jahr_t": res.t, "jahr_t1": res.t1,
               "wert_t": metric_value(cur, short=True), "wert_t1": metric_value(prev, short=True),
               "branche_wert": ""}
     sentence = (tpl.get(key) or DEFAULT_SENTENCES.get(key, "")).format(**values)
+    if metric_id == "umsatzveraenderung":
+        sentence = _growth_sentence(cur, prev) or sentence
     color = {T_BETTER: GREEN, T_WORSE: RED}.get(key, GREY)
     view = LayView(key, arrow_for(cur, prev), color, sentence, tpl.get("bedeutung", md.explanation))
     if comparison is not None and comparison.judgement and comparison.ref is not None:
-        values["branche_wert"] = comparison.ref.printed + (" %" if comparison.ref.unit == "%" else "")
+        values["branche_wert"] = ref_value(comparison.ref)
         better = comparison.judgement.startswith("besser")
         extra = tpl.get("branche_besser" if better else "branche_schlechter", "")
         if extra:
-            view.sentence = (view.sentence + " " + extra.format(**values)).strip()
+            view.sentence = (view.sentence + " " + extra.format(**values)).strip() \
+                + (LIMITED_SENTENCE if comparison.limited else "")
         view.branch_judgement = comparison.judgement
         view.branch_color = GREEN if better else RED
     return view

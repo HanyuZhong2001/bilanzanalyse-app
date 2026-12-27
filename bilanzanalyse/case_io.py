@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .models import (
     MODE_IMPORT,
+    MODE_LABELS,
     AnalysisCase,
     ExtractedValue,
     HiddenReserve,
@@ -39,6 +40,7 @@ def export_case(case: AnalysisCase) -> bytes:
         "hinweis": "Analysevorschlag zur fachlichen Prüfung; enthält keine API-Schlüssel und keinen PDF-Inhalt.",
         "fall": {
             "case_id": case.case_id, "filename": case.filename, "doc_hash": case.doc_hash, "mode": case.mode,
+            "origin_mode": case.origin_mode or case.mode,
             "created_at": case.created_at, "page_count": case.page_count,
             "meta": {k: asdict(m) for k, m in case.meta.items()},
             "documents": [asdict(x) for x in case.documents],
@@ -50,6 +52,8 @@ def export_case(case: AnalysisCase) -> bytes:
             "selected_metrics": case.selected_metrics, "qualitative": case.qualitative,
             "prep_notes": case.prep_notes, "change_log": case.change_log, "extraction_log": case.extraction_log,
             "model_used": case.model_used, "demo_info": case.demo_info,
+            "search_hints": case.search_hints, "import_mapping": case.import_mapping,
+            "page_selection_info": case.page_selection_info, "extraction_runs": case.extraction_runs,
             "industry_confirmed": case.industry_confirmed, "workflow": asdict(case.workflow),
         },
     }
@@ -64,9 +68,15 @@ def import_case(data: bytes) -> AnalysisCase:
     try:
         d = json.loads(data.decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
-        raise ImportProblem("Die Datei ist kein gültiges JSON.") from exc
+        raise ImportProblem("Die Datei ist kein lesbares JSON. Bitte den Analysefall in der App erneut exportieren "
+                            "(Seite „PDF-Bericht“, „Analysefall als JSON“).") from exc
     if not isinstance(d, dict) or d.get("schema") != SCHEMA:
-        raise ImportProblem(f"Unbekanntes Format (erwartet Schema '{SCHEMA}').")
+        version = str(d.get("schema", "")) if isinstance(d, dict) else ""
+        if version.startswith("bilanzanalyse-fall"):
+            raise ImportProblem("Dieser Analysefall stammt aus einer anderen App-Version und kann hier nicht geladen werden. "
+                                "Bitte mit derselben App-Version exportieren und erneut laden.")
+        raise ImportProblem("Diese JSON-Datei ist kein von der App exportierter Analysefall. Rohdaten-JSON (Positionen mit "
+                            "Jahren und Beträgen) laden Sie über dasselbe Upload-Feld; die App führt Sie dann zur Zuordnung.")
     raw = json.dumps(d).lower()
     if any(f'"{k}"' in raw for k in FORBIDDEN_KEYS):
         raise ImportProblem("Die Datei enthält ein Schlüssel-/Token-Feld und wird nicht importiert.")
@@ -92,10 +102,20 @@ def import_case(data: bytes) -> AnalysisCase:
     case.change_log = list(f.get("change_log", []))
     case.extraction_log = list(f.get("extraction_log", []))
     case.model_used = f.get("model_used")
+    case.search_hints = dict(f.get("search_hints") or {})
+    case.import_mapping = dict(f.get("import_mapping") or {})
+    case.page_selection_info = list(f.get("page_selection_info") or [])
+    case.extraction_runs = int(f.get("extraction_runs") or 0)
     case.demo_info = dict(f.get("demo_info", {}))
     case.industry_confirmed = bool(f.get("industry_confirmed", False))
     if isinstance(f.get("workflow"), dict):
         case.workflow = _pick(Workflow, f["workflow"])
-    case.messages.append(("info", f"Analysefall aus JSON importiert (ursprüngliche Quelle: {f.get('mode')}). "
-                                  "Ergebnisse wurden neu berechnet."))
+    case.origin_mode = str(f.get("origin_mode") or f.get("mode") or "")
+    case.messages.append(("info", f"Analysefall aus JSON geladen (ursprüngliche Quelle: "
+                                  f"{MODE_LABELS.get(case.origin_mode, case.origin_mode or 'unbekannt')}). Ergebnisse "
+                                  "wurden neu berechnet."))
+    from .workflow import validate_import
+
+    for text in validate_import(case):
+        case.messages.append(("warning", text))
     return case

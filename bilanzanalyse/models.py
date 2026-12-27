@@ -21,12 +21,12 @@ STATUS_MANUAL = "manuell"     # manuell geändert bzw. ergänzt
 STATUS_MISSING = "fehlt"      # nicht verfügbar
 STATUS_UNCLEAR = "unklar"     # extrahiert, aber technische Fundstelle/Zuordnung/Einheit unsicher
 STATUS_DEMO = "hinterlegt"    # hinterlegte Beispieldaten (Demofall), nicht aus PDF extrahiert
-STATUS_TABLE = "tabelle"      # aus Excel-/CSV-Vorlage importiert, nicht aus PDF extrahiert
+STATUS_TABLE = "tabelle"      # aus Excel-/CSV-/JSON-Datei importiert, nicht aus PDF extrahiert
 
 STATUS_LABELS = {
     STATUS_AUTO: "Automatisch extrahiert (KI)",
     STATUS_DEMO: "Hinterlegte Beispieldaten – nicht aus PDF extrahiert",
-    STATUS_TABLE: "Aus Tabelle importiert (Excel/CSV) – nicht aus PDF extrahiert",
+    STATUS_TABLE: "Aus Datei importiert (Excel/CSV/JSON) – nicht aus PDF extrahiert",
     STATUS_MANUAL: "Manuell geändert",
     STATUS_UNCLEAR: "Unklar – bitte prüfen",
     STATUS_MISSING: "Nicht verfügbar",
@@ -34,7 +34,7 @@ STATUS_LABELS = {
 STATUS_SHORT = {
     STATUS_AUTO: "automatisch",
     STATUS_DEMO: "hinterlegt",
-    STATUS_TABLE: "aus Tabelle",
+    STATUS_TABLE: "aus Datei",
     STATUS_MANUAL: "manuell geändert",
     STATUS_UNCLEAR: "unklar",
     STATUS_MISSING: "nicht verfügbar",
@@ -72,13 +72,19 @@ CHECK_PARTIAL = "Betrag gefunden, Bezeichnung nicht"
 CHECK_NOT_FOUND = "Fundstelle nicht gefunden"
 CHECK_NONE = "nicht geprüft"
 
+# Art der menschlichen Prüfung eines Werts
+CONFIRM_SINGLE = "einzeln"
+CONFIRM_TEST = "testbetrieb"     # Sammelbestätigung nur für App-Tests, keine Einzelprüfung
+CONFIRM_UNKNOWN = "unbekannt"    # älterer Export ohne Angabe der Prüfart
+TEST_MARK = "(Testbetrieb)"
+
 # Modus des Analysefalls
 MODE_AI = "ki"
 MODE_DEMO = "demo"
 MODE_TEST = "test"
 MODE_FRAME_ONLY = "nur_rahmen"  # PDF gelesen, aber (noch) keine Wertextraktion
 MODE_IMPORT = "import"         # aus JSON-Datei geladen
-MODE_TABLE = "tabelle"         # Rohwerte aus Excel-/CSV-Vorlage importiert
+MODE_TABLE = "tabelle"         # Rohwerte aus Excel-/CSV-/JSON-Datei importiert
 
 MODE_LABELS = {
     MODE_AI: "KI-Extraktion aus dem hochgeladenen PDF",
@@ -86,7 +92,7 @@ MODE_LABELS = {
     MODE_TEST: "TESTDATENSATZ (simuliert, keine echten Unternehmenszahlen)",
     MODE_FRAME_ONLY: "Nur Berichtsrahmen erkannt – noch keine Werte extrahiert",
     MODE_IMPORT: "Aus JSON-Datei geladener Analysefall",
-    MODE_TABLE: "Rohwerte aus Excel-/CSV-Vorlage importiert (keine PDF-Extraktion)",
+    MODE_TABLE: "Rohwerte aus Excel-, CSV- oder JSON-Datei importiert (keine PDF-Extraktion)",
 }
 
 # Status einer Umbuchung (Erfolgsspaltung)
@@ -165,10 +171,33 @@ class ExtractedValue:
     availability_before_correction: Optional[str] = None
     confirmed_by: str = ""                  # Mensch: „geprüft und übernommen“ (anhand der Fundstelle)
     confirmed_at: Optional[str] = None
+    confirm_mode: str = ""                  # „einzeln“ / „testbetrieb“ (Sammelbestätigung) / „unbekannt“ (alter Export)
+    correction_ref: str = ""                # Seite/Fundstelle einer manuellen Eingabe
+    source_ref: str = ""                    # Fundstelle in Dateien: Blatt!Zelle, Zeile/Spalte oder JSON-Pfad
 
     @property
     def confirmed(self) -> bool:
         return self.confirmed_at is not None
+
+    @property
+    def checked_individually(self) -> bool:
+        """Einzeln vom Menschen anhand der Fundstelle geprüft (keine Sammelbestätigung)."""
+        return self.confirmed and self.confirm_mode == CONFIRM_SINGLE
+
+    @property
+    def confirmed_as_test(self) -> bool:
+        return self.confirmed and self.confirm_mode == CONFIRM_TEST
+
+    @property
+    def location(self) -> str:
+        """Fundstelle als Text (PDF-Seite bzw. Zelle/Pfad der Datei; bei manueller Eingabe deren Fundstelle)."""
+        if self.correction_ref:
+            return f"manuell: {self.correction_ref}"
+        if self.source_ref:
+            return self.source_ref
+        if self.pdf_page:
+            return f"PDF-S. {self.pdf_page}" + (f" (gedr. {self.printed_page})" if self.printed_page else "")
+        return f"gedr. S. {self.printed_page}" if self.printed_page else ""
 
     @property
     def key(self) -> str:
@@ -283,6 +312,9 @@ QUAL_REQUIRED = "bewertung"
 WF_DRAFT = "Entwurf"
 WF_REVIEW = "in Prüfung"
 WF_RELEASED = "freigegeben"
+WF_LIMITED = "mit Einschränkungen freigegeben"
+WF_TEST = "Testfreigabe (Testbetrieb)"
+RELEASE_STATUSES = (WF_RELEASED, WF_LIMITED, WF_TEST)
 WF_QUERY = "Rückfrage"
 
 
@@ -296,6 +328,8 @@ class Workflow:
     released_fingerprint: Optional[str] = None
     released_at: Optional[str] = None
     history: list[dict] = field(default_factory=list)
+    limitations: list[dict] = field(default_factory=list)  # Einschränkungen: {key, lücke, betroffen, begründung}
+    limits_accepted: bool = False          # von der prüfenden Person ausdrücklich akzeptiert
 
 
 @dataclass
@@ -328,6 +362,9 @@ class AnalysisCase:
     prep_notes: str = ""
     change_log: list[dict] = field(default_factory=list)
     demo_info: dict = field(default_factory=dict)
+    origin_mode: str = ""                  # ursprüngliche Datenquelle bei JSON-Übergabe (Demo/Test bleibt erkennbar)
+    search_hints: dict = field(default_factory=dict)       # Suchhilfe je Feld (Note/Tabelle, Seiten dieser Datei)
+    import_mapping: dict = field(default_factory=dict)     # bestätigte Zuordnung bei Excel-/CSV-/JSON-Import
     workflow: Workflow = field(default_factory=Workflow)
 
     # ---- Abfragen -------------------------------------------------------
@@ -369,4 +406,8 @@ class AnalysisCase:
 
     @property
     def is_demo(self) -> bool:
-        return self.mode == MODE_DEMO
+        return MODE_DEMO in (self.mode, self.origin_mode)
+
+    @property
+    def is_test_data(self) -> bool:
+        return MODE_TEST in (self.mode, self.origin_mode)

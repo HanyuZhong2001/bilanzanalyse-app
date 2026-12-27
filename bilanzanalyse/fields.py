@@ -99,12 +99,21 @@ FIELD_CATALOG: list[FieldDef] = [
        "nicht als 'nicht separat ausgewiesen'. Nicht anwendbar nur, wenn der Konzern keinen Goodwill hat.",
        "Kürzung EK"),
     _b("sonst_immat_vw", "Sonstige immaterielle Vermögenswerte",
-       "Immaterielle Vermögenswerte ohne Geschäfts- oder Firmenwerte ('Other intangible assets'). Zeigt die Bilanz nur "
-       "eine Gesamtzeile einschließlich Goodwill: Gesamtzeile minus Goodwill laut Anhang (in note vermerken).", "AV"),
+       "Immaterielle Vermögenswerte ohne Geschäfts- oder Firmenwerte ('Sonstige immaterielle Vermögenswerte', 'Other "
+       "intangible assets'). Nur erfassen, wenn die Bilanz diese Zeile getrennt vom Goodwill zeigt. Zeigt sie nur eine "
+       "Gesamtzeile 'Immaterielle Vermögenswerte' (einschließlich Goodwill), die Gesamtzeile unter immat_vw_gesamt erfassen "
+       "und dieses Feld unter not_found führen (die App rechnet Gesamtzeile − Goodwill selbst).", "AV"),
+    _b("immat_vw_gesamt", "Immaterielle Vermögenswerte insgesamt (einschließlich Goodwill)",
+       "Bilanzzeile 'Immaterielle Vermögenswerte' ('Intangible assets'), wenn die Bilanz Goodwill und sonstige "
+       "immaterielle Vermögenswerte nur gemeinsam zeigt. Nicht der Goodwill. Nicht anwendbar, wenn die Bilanz beide "
+       "getrennt zeigt.", "Aufteilung AV/Goodwill durch festen Code", scope=SCOPE_OPTIONAL),
     _b("langfr_finanzanlagen", "Langfristige Finanzanlagen",
-       "Langfristige Finanzanlagen laut Konzernbilanz ('Long-term financial assets'): Summe aller entsprechenden "
-       "Bilanzzeilen, z. B. nach der Equity-Methode bilanzierte Beteiligungen und langfristige Wertpapiere, soweit "
-       "nicht unter sonstigen langfristigen finanziellen Vermögenswerten erfasst.", "AV"),
+       "Langfristige Finanzanlagen bzw. langfristige Wertpapiere laut Konzernbilanz ('Long-term financial assets', "
+       "'Langfristige Wertpapiere'). Eine Zeile, nicht addieren.", "AV"),
+    _b("equity_beteiligungen", "Nach der Equity-Methode bilanzierte Beteiligungen",
+       "Gesonderte Bilanzzeile für nach der Equity-Methode bilanzierte Beteiligungen bzw. assoziierte Unternehmen "
+       "('Investments accounted for using the equity method'). Nicht anwendbar, wenn die Bilanz keine solche Zeile zeigt.",
+       "AV", scope=SCOPE_OPTIONAL),
     _b("sonst_langfr_fin_vw", "Sonstige langfristige finanzielle Vermögenswerte",
        "Sonstige bzw. übrige langfristige finanzielle Vermögenswerte laut Konzernbilanz.", "AV"),
     _b("aktive_lat_steuern", "Latente Steueransprüche",
@@ -194,6 +203,17 @@ FIELD_CATALOG: list[FieldDef] = [
        "Abschreibungen und Wertminderungen abzüglich Wertaufholungen des Jahres (EBITDA-Überleitung, Segmente oder "
        "Kapitalflussrechnung).", "F3",
        ("abschreibungen", "wertminderungen", "ebitda", "zuschreibungen", "depreciation")),
+    _a("abschreibungen_brutto", "Abschreibungen und Wertminderungen vor Wertaufholungen",
+       "Zeile 'Abschreibungen …' der Konzernkapitalflussrechnung oder der EBITDA-Überleitung, wenn sie Wertaufholungen/"
+       "Zuschreibungen nicht enthält (z. B. 'Abschreibungen auf immaterielle Vermögenswerte und Sachanlagen'). Nicht aus "
+       "Segment- oder Spartenangaben und nicht nur planmäßige Abschreibungen einer Anlagenklasse.",
+       "F3 (netto = vor Wertaufholungen − Wertaufholungen, fester Code)",
+       ("abschreibungen", "kapitalflussrechnung", "wertaufholungen", "depreciation"), scope=SCOPE_OPTIONAL),
+    _a("wertaufholungen_brutto", "Wertaufholungen in derselben Überleitung",
+       "Zeile 'Wertaufholungen'/'Zuschreibungen' in derselben Tabelle wie abschreibungen_brutto. Nur diese Tabelle "
+       "verwenden. Enthält diese Tabelle keine solche Zeile: unter not_found führen.",
+       "F3 (netto = vor Wertaufholungen − Wertaufholungen, fester Code)",
+       ("wertaufholungen", "zuschreibungen", "kapitalflussrechnung", "abschreibungen"), scope=SCOPE_OPTIONAL),
     _a("materialaufwand", "Materialaufwand (Kostenarten)",
        "Materialaufwand laut Anhang (Aufwand nach Kostenarten). Nicht Umsatzkosten, nicht Vertriebskosten.",
        "ROI-Baum (Detail)", ("materialaufwand", "aufwendungen nach kostenarten", "cost of materials"),

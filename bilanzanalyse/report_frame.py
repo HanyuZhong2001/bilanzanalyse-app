@@ -65,10 +65,31 @@ def _join_hyphenated(text: str) -> str:
     return re.sub(r"(\w)-\s*\n\s*(?=[a-zäöüß])", r"\1", text)
 
 
+AUDIT_START = re.compile(r"bestätigungsvermerk\s+des\s+unabhängigen\s+abschlussprüfers", re.I)
+AUDIT_END = re.compile(r"verantwortliche[rn]?\s+(wirtschafts|abschluss)prüfer", re.I)
+AUDIT_MAX_PAGES = 14
+
+
+def audit_pages(pages: list[str]) -> set[int]:
+    """Seiten des Bestätigungsvermerks: nennen Titel und Teilbeträge des Abschlusses, sind aber keine Abschlusstabellen."""
+    out: set[int] = set()
+    for i, text in enumerate(pages, start=1):
+        if i in out or not AUDIT_START.search("\n".join(text.splitlines()[:6])) or _number_density(text) > 40:
+            continue
+        for p in range(i, min(i + AUDIT_MAX_PAGES, len(pages)) + 1):
+            out.add(p)
+            if AUDIT_END.search(pages[p - 1]):
+                break
+    return out
+
+
 def score_pages(pages: list[str]) -> list[dict]:
     """Bewertung jeder Seite für jeden Abschlussbestandteil."""
     results = []
+    audit = audit_pages(pages)
     for i, text in enumerate(pages):
+        if i + 1 in audit:
+            continue
         low = _join_hyphenated(text.lower())
         head = "\n".join(low.splitlines()[:25])
         density = _number_density(text)
@@ -95,9 +116,13 @@ def select_pages(pages: list[str], per_statement: int = 3, max_pages: int = 14) 
     scored = score_pages(pages)
     chosen: dict[int, str] = {}
     info: list[dict] = []
-    for stmt in GROUP_TITLES:
-        cands = sorted((r for r in scored if r["statement"] == stmt), key=lambda r: -r["score"])[:per_statement]
-        for r in cands:
+    ranked = {stmt: sorted((r for r in scored if r["statement"] == stmt), key=lambda r: -r["score"])[:per_statement]
+              for stmt in GROUP_TITLES}
+    for rank in range(per_statement):  # reihum, damit die Kapitalflussrechnung nicht am Seitenlimit scheitert
+        for stmt in GROUP_TITLES:
+            if rank >= len(ranked[stmt]):
+                continue
+            r = ranked[stmt][rank]
             for p in (r["pdf_page"], r["pdf_page"] + 1):
                 if 1 <= p <= len(pages) and p not in chosen and len(chosen) < max_pages:
                     chosen[p] = stmt if p == r["pdf_page"] else f"{stmt} (Folgeseite)"

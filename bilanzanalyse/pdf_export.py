@@ -8,6 +8,7 @@ Datenlücken und Methodik. Kein API-Aufruf.
 from __future__ import annotations
 
 import io
+import re
 from datetime import datetime
 from xml.sax.saxutils import escape
 
@@ -16,30 +17,42 @@ from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import CondPageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .calc.engine import AnalysisResult, analyze
 from .calc.ratios import METRIC_BY_ID, PLANNED
+from .calc.structure import NOT_DETERMINED
 from .fields import extraction_fields
-from .fmt import amount, metric_change, metric_value, node_value
-from .industry import compare, distance_text, load_datasets, year_note
+from .fmt import amount, control_texts, metric_change, metric_value, node_value, ref_value
+from .industry import LIMITED_NOTE, active_dataset, compare, distance_text, load_datasets, year_note
 from .laientexte import TEXT_STATUS, lay_view
 from .methods import POT_LABELS, POT_NOTE
 from .models import (
     AVAILABILITY_LABELS,
-    MODE_DEMO,
     MODE_LABELS,
     MODE_TABLE,
-    MODE_TEST,
     QUAL_SECTIONS,
     STATUS_COLORS,
     STATUS_MISSING,
     STATUS_SHORT,
     STATUS_UNCLEAR,
+    WF_LIMITED,
+    WF_RELEASED,
+    WF_TEST,
     AnalysisCase,
 )
 from .definitions import METHODOLOGY, OPEN_POINTS
-from .workflow import checklist_items, provisional_reasons, unconfirmed, values_to_confirm
+from .workflow import (
+    check_counts,
+    checklist_items,
+    current_reasons,
+    data_gaps,
+    is_released,
+    bulk_note,
+    is_test_run,
+    provisional_reasons,
+)
 from .summary import summary_lines
 from .trace import build_trace
 
@@ -80,16 +93,52 @@ def _p(text, style="small"):
     return Paragraph(escape(_t(text)), S[style] if isinstance(style, str) else style)
 
 
+PAD = 3
+MAX_WORD = 5 * cm
+
+
+def _longest_word(cell) -> float:
+    """Breite des längsten nicht trennbaren Worts einer Zelle (für Spaltenbreiten ohne Umbruch mitten im Wort)."""
+    if not isinstance(cell, Paragraph):
+        return 0.0
+    st = cell.style
+    return max((stringWidth(w, st.fontName, st.fontSize) for w in cell.getPlainText().split()), default=0.0)
+
+
+def _fit(data, widths) -> list[float]:
+    """Spalten so verbreitern, dass kein Wort zerschnitten wird; der Platz kommt aus den breitesten Spalten."""
+    need = [min(MAX_WORD, max((_longest_word(r[i]) for r in data if i < len(r)), default=0)) + 2 * PAD + 1
+            for i in range(len(widths))]
+    out = [max(w, n) for w, n in zip(widths, need)]
+    excess = sum(out) - sum(widths)
+    while excess > 0.01:
+        spare = [o - n for o, n in zip(out, need)]
+        i = max(range(len(out)), key=lambda k: spare[k])
+        if spare[i] <= 0.01:
+            break
+        cut = min(excess, spare[i], max(1.0, spare[i] / 2))
+        out[i] -= cut
+        excess -= cut
+    return out
+
+
+def _breakable(text: str) -> str:
+    """Lange Bezeichner (Pfade, URLs, Datensatznamen) an Trennzeichen umbrechbar machen."""
+    return " ".join(w if stringWidth(w, "Helvetica", 7.4) < MAX_WORD else re.sub(r"([/_.\-–\]›])(?=\w)", r"\1 ", w) for w in text.split(" "))
+
+
 def _table(data, col_widths, header_rows=1, extra=None):
+    data = [[_breakable(c) if isinstance(c, str) else c for c in row] for row in data]
     data = [[_p(c, "smallb") if r < header_rows and isinstance(c, str) else (_p(c) if isinstance(c, str) else c)
              for c in row] for r, row in enumerate(data)]
-    t = Table(data, colWidths=col_widths, repeatRows=header_rows)
+    t = Table(data, colWidths=_fit(data, col_widths), repeatRows=header_rows)
     style = [
         ("BACKGROUND", (0, 0), (-1, header_rows - 1), LIGHT),
         ("LINEBELOW", (0, header_rows - 1), (-1, header_rows - 1), 0.8, BLUE),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LINEBELOW", (0, header_rows), (-1, -1), 0.25, colors.HexColor("#c9d1e6")),
         ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (0, 0), (-1, -1), PAD), ("RIGHTPADDING", (0, 0), (-1, -1), PAD),
     ]
     style += extra or []
     t.setStyle(TableStyle(style))
@@ -102,7 +151,36 @@ def _footer(canvas, doc):
     canvas.setFillColor(colors.HexColor("#555555"))
     canvas.drawString(1.8 * cm, 1.1 * cm, _t(getattr(doc, "_ba_footer", "Bilanzanalyse")))
     canvas.drawRightString(A4[0] - 1.8 * cm, 1.1 * cm, f"Seite {doc.page}")
+    mark = getattr(doc, "_ba_mark", "")
+    if mark and doc.page > 1:
+        canvas.setFont("Helvetica-Bold", 7.5)
+        canvas.setFillColor(doc._ba_color)
+        canvas.drawString(1.8 * cm, A4[1] - 1.1 * cm, _t(mark))
     canvas.restoreState()
+
+
+def _state(case: AnalysisCase) -> tuple[str, str, object]:
+    """Kennzeichnung des Berichts: (Überschrift Deckblatt, Kurzvermerk Folgeseiten, Farbe)."""
+    wf, demo = case.workflow, (" · DEMOFALL" if case.is_demo else "") + (" · TESTDATEN" if case.is_test_data else "")
+    if is_test_run(case):
+        text = ("TESTFREIGABE – SIMULIERTE DATEN, KEINE FACHLICHE FREIGABE" if wf.status == WF_TEST
+                else "SIMULIERTE DATEN – VORLÄUFIG, NICHT FREIGEGEBEN")
+        return text + demo, "SIMULIERTE DATEN – keine fachliche Freigabe" + demo, colors.HexColor("#6b3fa0")
+    if wf.status == WF_LIMITED:
+        return ("VORLÄUFIG – MIT EINSCHRÄNKUNGEN FREIGEGEBEN" + demo, "VORLÄUFIG – mit Einschränkungen freigegeben" + demo,
+                colors.HexColor("#a15c00"))
+    if wf.status == WF_RELEASED:
+        return "FREIGEGEBEN" + demo, demo.lstrip(" ·"), colors.HexColor("#1b7f3b")
+    return "VORLÄUFIG – NICHT FREIGEGEBEN" + demo, "VORLÄUFIG – nicht freigegeben" + demo, colors.HexColor("#b00020")
+
+
+def _limits_table(case: AnalysisCase, gaps, W):
+    reasons = current_reasons(case, gaps)
+    rows = [["Fehlende Angabe", "Betroffene Ergebnisse", "Wirkung", "Begründung der Akzeptanz"]]
+    for g in gaps:
+        rows.append([g.text, ", ".join(g.affected) or "Kontrollen", g.note or "Wert fehlt; nicht als 0 behandelt",
+                     reasons[g.key] or "noch nicht begründet"])
+    return _table(rows, [4.4 * cm, 4.6 * cm, W - 13 * cm, 4 * cm])
 
 
 def _lines_rows(by_year: dict, years: list[int]):
@@ -118,7 +196,8 @@ def _lines_rows(by_year: dict, years: list[int]):
         notes, vals = [], []
         for y in years:
             m = next((x for x in by_year[y] if x.label == label), None)
-            vals.append(amount(m.amount) if m and m.amount is not None else ("" if ln.kind == "hinweis" else "–"))
+            vals.append(amount(m.amount) if m and m.amount is not None else
+                        (m.open_text if m else "") or ("" if ln.kind == "hinweis" else "–"))
             if m and m.note and m.note not in notes:
                 notes.append(m.note)
         if ln.counter:
@@ -135,8 +214,8 @@ def _controls(controls, W):
     rows = [["Kontrolle", "Differenz", "Toleranz", "Ergebnis"]]
     extra = []
     for c in controls:
-        diff = "–" if c.diff is None else (f"{c.diff:+.6f}" if c.tolerance < 1e-6 else f"{c.diff:+.1f}").replace(".", ",")
-        rows.append([c.name + (f" ({c.note})" if c.note else ""), diff, f"±{c.tolerance:g}".replace(".", ","), c.state])
+        diff, tol = control_texts(c)
+        rows.append([c.name + (f" ({c.note})" if c.note else ""), diff, tol, c.state])
         col = {"erfüllt": "#1b7f3b", "nicht erfüllt": "#b00020"}.get(c.state, "#555555")
         extra.append(("TEXTCOLOR", (3, len(rows) - 1), (3, len(rows) - 1), colors.HexColor(col)))
     if len(rows) == 1:
@@ -150,13 +229,12 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.8 * cm, rightMargin=1.8 * cm, topMargin=1.6 * cm,
                             bottomMargin=1.7 * cm, title="Bilanzanalyse – Analysebericht", author="Bilanzanalyse-App",
                             subject=case.meta["company"].value or "Analysefall")
-    reasons = provisional_reasons(case, res)
-    provisional = bool(reasons)
+    gaps, cc = data_gaps(case, res), check_counts(case)
+    # Lücken stehen in der Tabelle; hier nur die übrigen Gründe
+    reasons = [r for r in provisional_reasons(case, res) if not any(r.startswith(g.text) for g in gaps)]
     wf = case.workflow
-    doc._ba_footer = ("Bilanzanalyse – Analysevorschlag zur fachlichen Prüfung" + (" – VORLÄUFIG" if provisional else "")
-                      + f" – Status: {wf.status}"
-                      + (" – DEMOFALL (hinterlegte Beispieldaten)" if case.mode == MODE_DEMO else "")
-                      + " – kein Kreditvotum")
+    head, doc._ba_mark, doc._ba_color = _state(case)
+    doc._ba_footer = "Bilanzanalyse – Analysevorschlag zur fachlichen Prüfung, kein Kreditvotum"
     W = A4[0] - 3.6 * cm
     unit = case.unit_label()
     years = res.years
@@ -168,19 +246,45 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     ap(_p(f"{case.meta['company'].value or 'Unternehmen unklar'} · Geschäftsjahr {res.t or '?'} · erstellt am "
           f"{datetime.now().strftime('%d.%m.%Y %H:%M')} · Analysefall {case.case_id}", "body"))
     ap(Spacer(1, 6))
-    if case.mode == MODE_DEMO:
-        ap(_p("Demofall adidas 2024 – hinterlegte Beispieldaten. Die Werte wurden nicht aus einem PDF extrahiert; "
-              "Umbuchungen und Branchenwahl sind dokumentierte Beispielzuordnungen.", "warn"))
+    banner = Table([[Paragraph(escape(_t(head)), ParagraphStyle("bn", parent=S["body"], fontName="Helvetica-Bold",
+                                                                fontSize=12.5, leading=16, textColor=colors.white))]],
+                   colWidths=[W])
+    banner.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), doc._ba_color), ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                                ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
+    ap(banner)
+    ap(Spacer(1, 6))
+    check = (f"{cc.single + cc.test} von {cc.total} vorhandenen Pflichtwerten bestätigt" if cc.test
+             else f"{cc.single} von {cc.total} vorhandenen Pflichtwerten einzeln vom Menschen geprüft")
+    if cc.open:
+        check += f"; {cc.open} noch nicht geprüft"
+    ap(_table([["Stand", ""], ["Daten", f"{len(gaps)} {'Lücke' if len(gaps) == 1 else 'Lücken'}, siehe Einschränkungen" if gaps else "vollständig"],
+               ["Menschliche Prüfung", check + (f"; {cc.missing} Pflichtwerte ohne Angabe" if cc.missing else "") + "."],
+               ["Bearbeitung/Freigabe", f"{wf.status} · bearbeitende Person {wf.editor or '–'} · prüfende Person "
+                f"{wf.reviewer or '–'}" + (f" · am {datetime.fromisoformat(wf.released_at).strftime('%d.%m.%Y %H:%M')}" if wf.released_at else "")],
+               ["Betriebsart", " · ".join(x for x in ("Demofall (hinterlegte Beispieldaten)" if case.is_demo else "",
+                                                      "simulierte Testdaten" if case.is_test_data else "",
+                                                      ) if x) or "regulär"]],
+              [4 * cm, W - 4 * cm]))
+    if bulk_note(case):
+        ap(_p(bulk_note(case), "body"))
+    ap(Spacer(1, 4))
+    if case.is_demo:
+        ap(_p(f"{(case.demo_info or {}).get('titel') or 'Demofall adidas 2024 – hinterlegte Beispieldaten'}. Die Werte "
+              "wurden nicht aus einem PDF extrahiert; sie dienen der Demonstration.", "warn"))
     if case.mode == MODE_TABLE:
-        ap(_p("Rohwerte aus einer Excel-/CSV-Vorlage importiert (keine PDF-Extraktion, keine Originalbelege aus dem "
-              "Bericht).", "warn"))
-    if case.mode == MODE_TEST:
+        ap(_p("Rohwerte aus einer Datei importiert (Excel/CSV/JSON; keine PDF-Extraktion). Fundstelle ist die Zelle bzw. "
+              "der Pfad in der Datei.", "warn"))
+    if case.is_test_data:
         ap(_p("ACHTUNG: SIMULIERTER TESTDATENSATZ eines fiktiven Unternehmens – keine echten Zahlen.", "warn"))
-    if provisional:
-        ap(_p("VORLÄUFIG: " + "; ".join(reasons) + ".", "warn"))
-    ap(_p(f"Freigabe (Vier-Augen-Prinzip): Status {wf.status} · bearbeitende Person {wf.editor or '–'} · prüfende "
-          f"Person {wf.reviewer or '–'}" + (f" · freigegeben am {wf.released_at[:16].replace('T', ' ')}"
-                                            if wf.released_at else "") + ".", "body"))
+    if reasons:
+        ap(_p("Offen: " + "; ".join(reasons) + ".", "warn"))
+    if gaps:
+        ap(_p("Einschränkungen", "h3"))
+        ap(_p("Diese Angaben fehlen. Die genannten Ergebnisse sind nicht berechenbar oder enthalten die Korrektur nicht. "
+              + (f"Die prüfende Person hat die Einschränkungen akzeptiert ({wf.reviewer})." if wf.limits_accepted
+                 and is_released(case) else "Die Einschränkungen sind noch nicht akzeptiert."), "body"))
+        ap(_limits_table(case, gaps, W))
+        ap(Spacer(1, 4))
     ap(_p("Dieser Bericht ist ein Analysevorschlag zur fachlichen Prüfung aus Kreditgebersicht. Er enthält keinen "
           "Kreditscore und kein Kreditvotum. Die technische Fundstellenprüfung ersetzt keine fachliche Prüfung. Alle "
           "Bilanzgrößen sind Jahresendwerte (keine Durchschnittswerte).", "body"))
@@ -206,9 +310,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
               f" ({info0.get('base_url', '–')}), Modell {case.model_used or '–'}, Prompt "
               f"{info0.get('prompt_version', '–')}" + (f", Format {info0['format_version']}" if info0.get(
                   "format_version") else "") + "."))
-    todo = values_to_confirm(case)
-    ap(_p(f"Prüfstatus: {len(todo) - len(unconfirmed(case))} von {len(todo)} Pflichtwerten wurden vom Menschen anhand der "
-          "Fundstelle geprüft und übernommen."))
+    ap(_p(f"Prüfstatus: {check}."))
 
     # ---------------- 2 Zusammenfassung ----------------
     ap(_p("2. Beschreibende Zusammenfassung (regelbasiert)", "h2"))
@@ -245,7 +347,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     for y in years:
         for it in res.structures[y].reserve_items:
             rows.append([str(y), it.label, amount(it.book), amount(it.fair),
-                         amount(it.amount) if it.amount is not None else "–", f"{it.state}. {it.note}"])
+                         amount(it.amount) if it.amount is not None else NOT_DETERMINED, f"{it.state}. {it.note}"])
     ap(_table(rows, [1.1 * cm, 5 * cm, 1.8 * cm, 1.8 * cm, 2 * cm, W - 11.7 * cm]))
     ap(_p("Kontrollen", "h3"))
     ap(_controls([c for y in years for c in res.structures[y].controls], W))
@@ -263,7 +365,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
         sp = res.splits[y]
         ap(_p(f"{y}: A-Ausgangswert Betriebsergebnis {amount(sp.a_reported)}; B = {sp.b_source or 'nicht ermittelbar'}; "
               f"Betriebsleistung (bereinigt) {amount(sp.betriebsleistung)}; Betriebsaufwand (Restgröße) "
-              f"{amount(sp.betriebsaufwand)}. {sp.state_label}."))
+              f"{amount(sp.betriebsaufwand)}. {sp.state_label[:1].upper()}{sp.state_label[1:]}."))
         for d in sp.deviations:
             ap(_p(d))
     ap(_p("Umbuchungsregister", "h3"))
@@ -285,34 +387,38 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     # ---------------- 5 Kennzahlen ----------------
     ap(CondPageBreak(6 * cm))
     ap(_p("5. Kennzahlen und Zeitvergleich", "h2"))
-    ap(_p("Quoten in %, Veränderungen in Prozentpunkten (PP), E1 als Faktor. „(!)“ = nicht wie üblich interpretierbar. "
+    ap(_p("Quoten in %, Veränderungen in Prozentpunkten (PP). „(!)“ = nicht wie üblich interpretierbar. "
           "Zeitvergleich und Branchenvergleich nach der Arbeitshypothese (grün = verbessert bzw. besser als die Branche, "
           "rot = das Gegenteil). Alle Bilanzgrößen als Jahresendwerte, keine Durchschnittswerte."))
-    comps = {c.metric_id: c for c in compare(res, case.industry_dataset) if c.year == res.t}
-    rows = [["Kennung", "Kennzahl", *ycols, "Veränderung", "Zeitvergleich", "Branche"]]
+    comps = {c.metric_id: c for c in compare(res, active_dataset(case)) if c.year == res.t}
+    rows = [["Kennzahl", *ycols, "Veränderung", "Zeitvergleich", "Gegenüber Branche"]]
     extra = []
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
         cur, prev = res.metric(mid, res.t), res.metric(mid, res.t1) if res.t1 else None
         lv = lay_view(mid, res, case.meta["company"].value or "", comps.get(mid))
-        rows.append([md.code, md.name, *[metric_value(res.metric(mid, y), short=True) for y in years],
-                     metric_change(cur, prev), lv.tendency, lv.branch_judgement or "–"])
+        c = comps.get(mid)
+        rows.append([md.name, *[metric_value(res.metric(mid, y), short=True) for y in years],
+                     metric_change(cur, prev), lv.tendency, (lv.branch_judgement or "–")
+                     + (f" ({LIMITED_NOTE})" if lv.branch_judgement and c is not None and c.limited else "")])
         r = len(rows) - 1
-        extra += [("TEXTCOLOR", (3 + len(years), r), (3 + len(years), r), colors.HexColor(lv.color)),
-                  ("TEXTCOLOR", (4 + len(years), r), (4 + len(years), r), colors.HexColor(lv.branch_color))]
-    fixed = 1.4 * cm + 2.4 * cm + 2.6 * cm + 3.4 * cm + 2.2 * cm * len(years)
-    ap(_table(rows, [1.4 * cm, W - fixed] + [2.2 * cm] * len(years) + [2.4 * cm, 2.6 * cm, 3.4 * cm], extra=extra))
+        rows[r][-2] = Paragraph(escape(_t(lv.tendency)), ParagraphStyle("c1", parent=S["small"],
+                                                                        textColor=colors.HexColor(lv.color)))
+        rows[r][-1] = Paragraph(escape(_t(rows[r][-1])), ParagraphStyle("c2", parent=S["small"],
+                                                                        textColor=colors.HexColor(lv.branch_color)))
+    fixed = 2.4 * cm + 2.6 * cm + 3.4 * cm + 2.2 * cm * len(years)
+    ap(_table(rows, [W - fixed] + [2.2 * cm] * len(years) + [2.4 * cm, 2.6 * cm, 3.4 * cm], extra=extra))
     ap(_p("In Alltagssprache", "h3"))
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
-        ap(_p(f"{md.code} {md.name}: " + lay_view(mid, res, case.meta["company"].value or "", comps.get(mid)).sentence,
+        ap(_p(f"{md.name}: " + lay_view(mid, res, case.meta["company"].value or "", comps.get(mid)).sentence,
               "body"))
     ap(_p(f"Textbausteine: {TEXT_STATUS}; ohne KI aus den Werten des Berichts gebildet."))
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
         ap(CondPageBreak(3.5 * cm))
-        ap(_p(f"{md.code} {md.name}", "h3"))
-        ap(_p(f"Formel: {md.formula} · Basis: {md.basis} · Hypothese: {md.hypothesis} · Quelle: {md.source}. "
+        ap(_p(md.name, "h3"))
+        ap(_p(f"Kennung {md.code} · Formel: {md.formula} · Basis: {md.basis} · Hypothese: {md.hypothesis} · Quelle: {md.source}. "
               f"{md.explanation}"))
         rows = [["Jahr", "Ergebnis", "Eingänge", "Einschränkungen / Grund"]]
         for y in years:
@@ -339,8 +445,8 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     # ---------------- 6 ROI ----------------
     ap(CondPageBreak(6 * cm))
     ap(_p("6. ROI-Kennzahlensystem", "h2"))
-    ap(_p("ROI = (A / Umsatz) × (Umsatz / SBS) = (A / EK) × (EK / SBS) = A / SBS mit Jahresendwerten. A/EK ist eine "
-          "Baumgröße und nicht E8. Restgrößen sind gekennzeichnet; keine Ampel für absolute Größen."))
+    ap(_p("ROI = (A / Umsatz) × (Umsatz / SBS) = (A / EK) × (EK / SBS) = A / SBS mit Jahresendwerten. "
+          "Restgrößen sind gekennzeichnet; keine Ampel für absolute Größen."))
     rows = [["Ebene / Größe", *ycols, "Art", "Formel / Hinweis"]]
     extra = []
     parents = {n.node_id: n.parent for n in res.roi[res.t].nodes}
@@ -366,28 +472,28 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     # ---------------- 7 Branche ----------------
     ap(CondPageBreak(6 * cm))
     ap(_p("7. Branchenvergleich", "h2"))
-    ds = load_datasets().get(case.industry_dataset or "")
+    ds = load_datasets().get(active_dataset(case) or "")
     if ds is None:
-        ap(_p("Kein Branchendatensatz gewählt – Branchenvergleich nicht verfügbar.", "body"))
+        ap(_p("Kein Branchenvergleich: " + ("Für die Branche ist kein passender Datensatz hinterlegt." if case.industry_confirmed
+                                            else "Die Vergleichsbranche ist noch nicht vom Menschen bestätigt."), "body"))
     else:
         m = ds.meta
         ap(_p(f"Datensatz: {ds.label}. {m['publikation']}, Ausgabe {m['ausgabe']}, {m['seite_tabelle']}; Branche "
               f"{m['branche']} ({m['wz_code']}), {m['groessenklasse']}, {m['rechtsform']}, {m['statistik']}, Datenbasis "
-              f"{m['datenbasis']}. Prüfstatus: {m['pruefstatus']}. {m['pruefnotiz']} Quelle: {m['quelle_url']}"))
-        note = year_note(res, case.industry_dataset)
+              f"{m['datenbasis']}. Prüfstatus: {m['pruefstatus']}. Quelle: {m['quelle_url']}"))
+        note = year_note(res, active_dataset(case))
         if note:
             ap(_p(note, "warn"))
-        if not case.industry_confirmed:
-            ap(_p("Die Vergleichsbranche ist noch nicht vom Menschen bestätigt.", "warn"))
         rows = [["Kurskennzahl", "Unternehmen", "Branche", "Branchenjahr", "Abstand", "Vergleich", "Wichtigste Einschränkung"]]
-        for c in compare(res, case.industry_dataset):
+        for c in compare(res, active_dataset(case)):
             if c.year != res.t:
                 continue
             md = METRIC_BY_ID[c.metric_id]
-            rows.append([f"{md.code} {md.name}", metric_value(c.company, short=True),
-                         (c.ref.printed + (" %" if c.ref.unit == "%" else "")) if c.ref else "nicht verfügbar",
-                         str(c.ref.year) if c.ref else "–", distance_text(c), c.judgement or "–",
-                         c.limits[0] if c.limits else ""])
+            rows.append([md.name, metric_value(c.company, short=True),
+                         ref_value(c.ref) if c.ref else "nicht verfügbar",
+                         str(c.ref.year) if c.ref else "–", distance_text(c),
+                         (c.judgement or "–") + (f" ({LIMITED_NOTE})" if c.limited and c.judgement else ""),
+                         next((x for x in c.limits if not x.startswith("Unternehmen Geschäftsjahr")), "")])
         ap(_table(rows, [3.8 * cm, 2 * cm, 1.6 * cm, 1.5 * cm, 1.7 * cm, 2.4 * cm, W - 13 * cm]))
         ap(_p("Abstand = Unternehmen − Branche; „besser/schlechter“ nach der Arbeitshypothese der Kennzahl, ohne Schwellen. "
               "Bundesbank-Werte beruhen auf HGB-Einzelabschlüssen deutscher Unternehmen (gewogene Durchschnitte); das "
@@ -416,10 +522,8 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     order = {f.field_id: i for i, f in enumerate(extraction_fields())}
     for v in sorted(case.values, key=lambda v: (order.get(v.field_id, 999), -(v.fiscal_year or 0))):
         src = []
-        if v.pdf_page:
-            src.append(f"PDF-S. {v.pdf_page}" + (f" (gedr. {v.printed_page})" if v.printed_page else ""))
-        elif v.printed_page:
-            src.append(f"gedr. S. {v.printed_page}")
+        if v.location:
+            src.append(v.location)
         if v.label_original:
             src.append(f"„{v.label_original}“")
         if v.evidence_check and v.pdf_page:
@@ -434,12 +538,13 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
                      (v.value_as_printed or "") if v.corrected_value is not None else "",
                      AVAILABILITY_LABELS.get(v.availability, v.availability)
                      + (f" ({v.contained_in})" if v.contained_in else ""),
-                     STATUS_SHORT.get(v.status, v.status) + (f" · geprüft ({v.confirmed_by or '–'})" if v.confirmed
-                                                             else ""), "; ".join(src) or v.source])
+                     STATUS_SHORT.get(v.status, v.status) + (
+                         " · geprüft" if v.checked_individually else
+                         " · bestätigt" if v.confirmed_as_test else " · nicht geprüft" if v.confirmed else ""), "; ".join(src) or v.source])
         extra.append(("TEXTCOLOR", (5, len(rows) - 1), (5, len(rows) - 1), colors.HexColor(STATUS_COLORS[v.status])))
     ap(_table(rows, [4 * cm, 1 * cm, 1.7 * cm, 1.5 * cm, 2.4 * cm, 1.9 * cm, W - 12.5 * cm], extra=extra))
     ap(_p("„automatisch“ = von der KI extrahiert; „hinterlegt“ = Demofall-Beispieldaten; „manuell geändert“ = Korrektur "
-          "(Spalte Original = gedruckter Wert); „geprüft“ = vom Menschen anhand der Fundstelle bestätigt; „nicht "
+          "(Spalte Original = gedruckter Wert); „geprüft“ = einzeln vom Menschen anhand der Fundstelle bestätigt; „nicht "
           "verfügbar“ = kein Wert, nicht 0."))
 
     # ---------------- 10/11 Änderungen und Lücken ----------------
@@ -454,12 +559,12 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
                          ("zeit", "feld", "jahr", "original", "alt", "neu", "grund")])
         ap(_table(rows, [3 * cm, 4 * cm, 1 * cm, 1.6 * cm, 1.6 * cm, 2.2 * cm, W - 13.4 * cm]))
     ap(_p("11. Datenlücken und unklare Werte (Analysejahre)", "h2"))
-    gaps = [v for v in case.values if v.status in (STATUS_MISSING, STATUS_UNCLEAR) and v.fiscal_year in years]
-    if not gaps:
+    open_values = [v for v in case.values if v.status in (STATUS_MISSING, STATUS_UNCLEAR) and v.fiscal_year in years]
+    if not open_values:
         ap(_p("Keine Lücken in den Analysejahren.", "body"))
     else:
         rows = [["Position / Jahr", "Status", "Hinweis"]]
-        for v in gaps:
+        for v in open_values:
             rows.append([f"{v.field_name} {v.fiscal_year}", STATUS_SHORT[v.status], v.note or "–"])
         ap(_table(rows, [5 * cm, 2.4 * cm, W - 7.4 * cm]))
 
@@ -482,7 +587,7 @@ def build_pdf(case: AnalysisCase, res: AnalysisResult | None = None) -> bytes:
     ap(CondPageBreak(4 * cm))
     ap(_p("13. Prüfung und Freigabe (Vier-Augen-Prinzip)", "h2"))
     ap(_p(f"Status {wf.status}; bearbeitende Person {wf.editor or '–'}; prüfende Person {wf.reviewer or '–'}"
-          + (f"; freigegeben am {wf.released_at[:16].replace('T', ' ')}" if wf.released_at else "") + ".", "body"))
+          + (f"; freigegeben am {datetime.fromisoformat(wf.released_at).strftime('%d.%m.%Y %H:%M')}" if wf.released_at else "") + ".", "body"))
     rows = [["Prüfpunkt", "erledigt"]]
     for key, label in checklist_items(case, res):
         rows.append([label, "ja" if wf.checklist.get(key) else "nein"])

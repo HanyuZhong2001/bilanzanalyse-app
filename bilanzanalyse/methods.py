@@ -105,5 +105,5 @@ POT_LABELS = {
     "C": "C – außerordentlicher Erfolg / Liquidationserfolg",
     "D": "D – Bewertungserfolg",
 }
-POT_NOTE = ("A/B/C/D ist die bilanzanalytische Erfolgsspaltung des Kursprofils (Formelblatt Abschnitt 3), keine "
+POT_NOTE = ("A/B/C/D ist die bilanzanalytische Erfolgsspaltung nach der Vorlesung (Formelblatt Abschnitt 3), keine "
             "vorgeschriebene IFRS-GuV-Gliederung. Für die Kennzahlen zählen A und B.")

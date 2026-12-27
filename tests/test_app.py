@@ -385,7 +385,7 @@ class ExportTests(unittest.TestCase):
         data = export_case(case)
         back = import_case(data)
         self.assertEqual(back.mode, "import")  # Herkunft wird als Import gekennzeichnet
-        self.assertTrue(any("demo" in m[1] for m in back.messages))
+        self.assertTrue(back.is_demo)   # Demo-Kennzeichen bleibt nach der Übergabe erhalten
         self.assertAlmostEqual(analyze(back).metric("roi", 2024).value, analyze(case).metric("roi", 2024).value)
 
     def test_import_rejects_secrets(self):
@@ -605,6 +605,10 @@ def _ready_case():
     case.industry_confirmed = True
     case.qualitative["bewertung"] = [{"Aussage": "Bewertung", "Status": "Bewertung"}]
     case.workflow.editor = "Anna"
+    from bilanzanalyse.workflow import data_gaps, set_gap_reasons
+
+    gaps = data_gaps(case, analyze(case))
+    set_gap_reasons(case, gaps, {g.key: "im Testdatensatz nicht enthalten" for g in gaps})
     return case
 
 
@@ -619,8 +623,9 @@ class WorkflowTests(unittest.TestCase):
         checks = {k: True for k, _ in wf.checklist_items(case, res)}
         self.assertIn("identisch", wf.release(case, res, " anna ", checks))           # gleicher Name
         self.assertIn("Prüfliste", wf.release(case, res, "Ben", {**checks, "branche": False}))
-        self.assertIsNone(wf.release(case, res, "Ben", checks))
-        self.assertEqual(case.workflow.status, "freigegeben")
+        self.assertIn("akzeptieren", wf.release(case, res, "Ben", checks))
+        self.assertIsNone(wf.release(case, res, "Ben", checks, accept_limits=True))
+        self.assertEqual(case.workflow.status, "Testfreigabe (Testbetrieb)")   # simulierte Daten nie formell freigegeben
         self.assertFalse(wf.sync_release(case))
         apply_correction(case, case.get("umsatz", 2025), 1199.0, "Test")             # Änderung nach Freigabe
         self.assertTrue(wf.sync_release(case))

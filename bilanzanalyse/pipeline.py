@@ -21,12 +21,13 @@ from .extraction import (
     call_model,
     fill_missing,
     merge_values,
+    check_instrument_pairs,
     result_to_values,
-    select_note_pages,
 )
 from .llm_providers import get_provider
-from .fields import STAGE_MAIN, STAGE_NOTES, fields_for_stage
-from .models import AV_MISSING, MODE_AI, MODE_FRAME_ONLY, AnalysisCase, SourceDocument
+from .fields import FIELD_BY_ID, SCOPE_CORE, STAGE_MAIN, STAGE_NOTES, fields_for_stage
+from .models import AV_MISSING, AV_NOT_SEPARATE, MODE_AI, MODE_FRAME_ONLY, STATUS_UNCLEAR, AnalysisCase, SourceDocument
+from .note_search import TOPIC_BY_FIELD, TOPICS, main_pages, rank_pages, search_hint, topic_pages
 from .numbers import detect_decimal_convention
 from .pdf_reader import PdfDocument, read_pdf
 from .report_frame import detect_frame, is_supported, select_pages
@@ -46,6 +47,7 @@ def new_case_from_pdf(data: bytes, filename: str) -> tuple[AnalysisCase, PdfDocu
         page_selection_info=info,
     )
     case.documents.append(SourceDocument("D1", filename, doc.doc_hash, ROLE_CURRENT, doc.page_count))
+    store_search_hints(case, doc)
     case.messages.append(("info", f"{doc.page_count} PDF-Seiten gelesen ({doc.text_pages} mit Text). "
                                   f"Alle Seiten wurden per Textsuche bewertet; {len(selected)} Seiten mit "
                                   "Haupttabellen ausgewählt."))
@@ -78,6 +80,30 @@ def can_extract(case: AnalysisCase) -> tuple[bool, Optional[str]]:
         return False, ("Es wurden keine Seiten mit Konzernbilanz, Konzern-GuV oder Konzernkapitalflussrechnung "
                        "gefunden. Eine Wertextraktion ist daher nicht möglich.")
     return True, None
+
+
+FOLLOW_UP_FIELDS = ("abschreibungen_netto", "zinsaufwand", "goodwill", "finverb_lang_buchwert", "finverb_lang_zeitwert",
+                    "finverb_kurz_buchwert", "finverb_kurz_zeitwert", "finverm_ac_buchwert", "finverm_ac_zeitwert")
+MAX_FOLLOW_UPS = 2
+
+
+def _still_open(case: AnalysisCase, field_id: str, year: Optional[int]) -> bool:
+    """Feld im Geschäftsjahr oder Vorjahr noch ohne Angabe (Goodwill „nicht separat“ wird im Anhang weiter gesucht)."""
+    for y in ((year, year - 1) if year else ()):
+        v = case.get(field_id, y)
+        if v is None or v.availability == AV_MISSING or (
+                field_id == "goodwill" and (v.availability == AV_NOT_SEPARATE or v.status == STATUS_UNCLEAR)):
+            return True
+    return not year
+
+
+def store_search_hints(case: AnalysisCase, doc: PdfDocument) -> None:
+    """Suchhilfen mit Seiten aus der hochgeladenen Datei – bleiben nach Export/Import erhalten."""
+    for topic in TOPICS:
+        ranked = main_pages(doc.pages, topic) + [p for p, _ in rank_pages(doc.pages, topic)]
+        pages = list(dict.fromkeys(ranked))[:5]
+        for f in topic.fields:
+            case.search_hints[f] = search_hint(f, pages, doc.printed_label)
 
 
 def _run_stage(doc: PdfDocument, src: SourceDocument, stage: str, pages: list[int], fields, client, cache: dict,
@@ -140,28 +166,54 @@ def run_ai_extraction(case: AnalysisCase, doc: PdfDocument, client=None, cache: 
     merge_values(case, vals, primary=True)
     reasons = {nf.field_id: nf.reason for nf in res1.not_found}
 
-    # Stufe 2: gezielte Anhangseiten (Anhangfelder + offene Hauptfelder)
-    open_main = [f for f in main_fields if not any(v.field_id == f.field_id and v.availability != AV_MISSING
-                                                   for v in case.values)]
-    note_fields = fields_for_stage(STAGE_NOTES) + open_main
-    note_pages, _scores = select_note_pages(doc, note_fields, exclude=case.selected_pages)
-    case.note_pages = note_pages
-    if note_pages:
-        res2, info2, err2 = _run_stage(doc, src, STAGE_NOTES, note_pages, note_fields, client, cache, log)
-        if res2 is None:
-            case.messages.append(("warning", f"Anhang-Extraktion fehlgeschlagen ({err2}). Anhangfelder bleiben offen; "
-                                             "bitte manuell ergänzen."))
-        else:
-            conv2 = detect_decimal_convention([doc.page_text(p) for p in note_pages])
-            vals2, w2 = result_to_values(doc, src, res2, info2, note_pages, conv2, case.meta["unit"].value,
-                                         case.meta["currency"].value)
-            merge_values(case, vals2, primary=True)
-            warns += w2
-            for nf in res2.not_found:
-                reasons.setdefault(nf.field_id, nf.reason)
-            warns += res2.warnings
-    else:
-        case.messages.append(("warning", "Keine passenden Anhangseiten gefunden; Anhangfelder bleiben offen."))
+    # Stufe 2: je Thema ein kleiner Aufruf mit den passenden Seiten (Seiten dürfen mehrfach vorkommen),
+    # danach höchstens MAX_FOLLOW_UPS Nachsuchen auf den nächstbesten Seiten.
+    t0 = case.latest_year()
+    case.note_pages = []
+    sent: dict[str, set[int]] = {}
+
+    def run_topic(topic, pages: list[int], ids: list[str], label: str) -> None:
+        nonlocal warns
+        fields = [FIELD_BY_ID[i] for i in ids]
+        stage = f"{STAGE_NOTES}: {label}"
+        res, info, err2 = _run_stage(doc, src, stage, pages, fields, client, cache, log)
+        sent.setdefault(topic.key, set()).update(pages)
+        case.note_pages = sorted({*case.note_pages, *pages})
+        if res is None:
+            case.messages.append(("warning", f"Anhang-Extraktion „{topic.label}“ fehlgeschlagen ({err2}). Diese Felder "
+                                             "bleiben offen; bitte manuell ergänzen."))
+            return
+        conv2 = detect_decimal_convention(doc.pages)
+        vals2, w2 = result_to_values(doc, src, res, info, pages, conv2, case.meta["unit"].value,
+                                     case.meta["currency"].value)
+        merge_values(case, vals2, primary=True)
+        for nf in res.not_found:
+            reasons[nf.field_id] = nf.reason
+        warns += w2 + res.warnings
+
+    for topic in TOPICS:
+        ids = [f for f in topic.fields if _still_open(case, f, t0)]
+        if topic.key == "immaterielle":   # weitere offene Bilanz-/GuV-Posten mitsuchen
+            ids += [f.field_id for f in main_fields if f.scope == SCOPE_CORE and f.field_id not in ids
+                    and f.field_id not in TOPIC_BY_FIELD and case.get(f.field_id, t0) is None]
+            if not _still_open(case, "goodwill", t0) and len(ids) <= 1:
+                continue
+        pages = topic_pages(doc.pages, topic) if ids else []
+        if pages:
+            run_topic(topic, pages, ids, topic.label)
+        elif ids:
+            case.messages.append(("warning", f"Keine passenden Anhangseiten für „{topic.label}“ gefunden; Felder bleiben "
+                                             "offen."))
+    follow = 0
+    for topic in TOPICS:
+        need = [f for f in FOLLOW_UP_FIELDS if TOPIC_BY_FIELD[f].key == topic.key and _still_open(case, f, t0)]
+        if topic.key == "ergebnis" and not _still_open(case, "abschreibungen_brutto", t0):
+            need = [f for f in need if f != "abschreibungen_netto"]
+        pages = topic_pages(doc.pages, topic, limit=4, skip=tuple(sent.get(topic.key, ()))) if need else []
+        if pages and follow < MAX_FOLLOW_UPS and topic.key in sent:
+            follow += 1
+            run_topic(topic, pages, need, topic.label + " – Nachsuche")
+    check_instrument_pairs(case)
 
     # Optional: Vorjahresbericht (nur Haupttabellen; ergänzt fehlende Jahre)
     if prev_doc is not None:
@@ -171,7 +223,7 @@ def run_ai_extraction(case: AnalysisCase, doc: PdfDocument, client=None, cache: 
         if resp is None:
             case.messages.append(("warning", f"Vorjahresbericht nicht extrahiert: {errp}"))
         else:
-            convp = detect_decimal_convention([prev_doc.page_text(p) for p in psel])
+            convp = detect_decimal_convention(prev_doc.pages)
             valsp, _ = result_to_values(prev_doc, psrc, resp, infop, psel, convp, case.meta["unit"].value,
                                         case.meta["currency"].value)
             for m in merge_values(case, valsp, primary=False):

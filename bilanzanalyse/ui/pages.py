@@ -13,6 +13,7 @@ Alle Ergebnisse stammen aus `state.get_result(case)` – demselben Objekt, das a
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from html import escape
 from typing import Optional
@@ -21,16 +22,16 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from .. import config
+from .. import completion, config
 from ..calc.inputs import Inputs
 from ..calc.ratios import METRIC_BY_ID, METRICS, PLANNED, UNIT_FACTOR, UNIT_QUOTE
 from ..calc.split import check_overlap_conflict, propose_standard_reclasses
-from ..calc.structure import RESERVE_GROUPS, RS_DONE, RS_INCLUDED, RS_NONE, RS_OPEN
-from ..case_io import ImportProblem, export_case, import_case
+from ..calc.structure import NOT_DETERMINED, RESERVE_GROUPS, RS_DONE, RS_INCLUDED, RS_NONE, RS_OPEN
+from ..case_io import export_case
 from ..definitions import METHODOLOGY, OPEN_POINTS
 from ..fields import FIELD_BY_ID, SCOPE_CORE
-from ..fmt import amount, metric_change, metric_value, node_value
-from ..industry import DATA_VERSION, compare, distance_text, industry_hint, load_datasets, suggest_dataset, year_note
+from ..fmt import amount, metric_change, metric_value, node_value, ref_value
+from ..industry import DATA_VERSION, LIMITED_NOTE, active_dataset, compare, distance_text, industry_hint, load_datasets, suggest_dataset, year_note
 from ..laientexte import TEXT_STATUS, lay_view
 from ..methods import POT_LABELS, POT_NOTE
 from ..models import (
@@ -42,6 +43,8 @@ from ..models import (
     HR_LIABILITY,
     META_KEYS,
     MODE_DEMO,
+    CONFIRM_SINGLE,
+    CONFIRM_TEST,
     MODE_FRAME_ONLY,
     MODE_LABELS,
     QUAL_REQUIRED,
@@ -53,21 +56,23 @@ from ..models import (
     STATUS_MISSING,
     STATUS_SHORT,
     STATUS_UNCLEAR,
+    WF_LIMITED,
     WF_QUERY,
     WF_RELEASED,
     WF_REVIEW,
+    WF_TEST,
     AnalysisCase,
     HiddenReserve,
     Reclassification,
 )
+from ..note_search import search_hint_for
 from ..numbers import format_value
 from ..pdf_export import build_pdf
-from ..pdf_reader import PdfProblem, file_hash
+from ..pdf_reader import PdfProblem
 from ..pipeline import can_extract, new_case_from_pdf, run_ai_extraction
 from ..state import (
     apply_correction,
     bump_editor,
-    clear_case,
     extraction_cache,
     get_case,
     get_doc,
@@ -77,10 +82,21 @@ from ..state import (
     value_for,
 )
 from ..summary import summary_lines
-from ..table_import import TEMPLATE_NAME, TableProblem, first_year_guess, import_table, template_csv, template_xlsx
 from ..testdata import build_test_case
 from ..workflow import (
+    case_status,
+    check_counts,
     checklist_items,
+    current_reasons,
+    data_gaps,
+    Gap,
+    is_released,
+    is_checked,
+    is_test_run,
+    release_kind,
+    set_gap_reasons,
+    sync_release,
+    unchecked_preview,
     confirm_values,
     frame_blockers,
     provisional_reasons,
@@ -93,10 +109,12 @@ from ..workflow import (
     unconfirmed,
     values_to_confirm,
 )
-from .common import apply_delta, controls_table, lines_table, mode_banner, show_messages
+from .import_ui import confirm_replace, in_progress, mapping_card, template_block, upload_block
+from .common import status_card, apply_delta, controls_table, lines_table, mode_banner, show_messages
 from .style import chip, status_legend
 
 PAGES: dict[str, st.Page] = {}
+CONFIRM_LABELS = {CONFIRM_SINGLE: "einzeln geprüft", CONFIRM_TEST: "per „Alle Werte abhaken“"}
 
 
 def build_pages() -> dict[str, st.Page]:
@@ -147,6 +165,7 @@ def _require_case() -> Optional[AnalysisCase]:
                     "Demofall laden. Hinweis: Nach dem Neuladen der Browserseite beginnt eine neue, leere Sitzung.")
             st.page_link(PAGES["report"], label="Zu „Geschäftsbericht hochladen“", icon=":material/arrow_forward:")
         return None
+    sync_release(case)
     mode_banner(case)
     return case
 
@@ -166,9 +185,84 @@ def _require_values(case: AnalysisCase) -> bool:
 
 
 def _provisional(case: AnalysisCase, res) -> None:
-    reasons = [r for r in provisional_reasons(case, res) if not r.startswith("nicht freigegeben")]
-    if reasons:
-        st.caption("Stand vorläufig: " + "; ".join(reasons) + ".")
+    """Kennzeichnung jeder Ergebnisseite: ungeprüfte Vorschau, danach Lücken mit Wirkung und direkter Eingabe."""
+    text = unchecked_preview(case)
+    if text:
+        st.warning(text, icon=":material/visibility:")
+    gaps = data_gaps(case, res)
+    if gaps:
+        is_open = len(gaps) <= 3 or st.session_state.get("fix_gap") in {g.key for g in gaps}
+        with st.expander(("Vorläufig: 1 Angabe fehlt" if len(gaps) == 1 else f"Vorläufig: {len(gaps)} Angaben fehlen")
+                         + " – hier ergänzen", expanded=is_open, icon=":material/edit_note:"):
+            _gap_list(case, gaps)
+    other = [r for r in provisional_reasons(case, res) if "Umbuchungsvorschläge" in r]
+    if other:
+        st.caption("Stand vorläufig: " + "; ".join(other) + ".")
+
+
+def _gap_list(case: AnalysisCase, gaps: list[Gap]) -> None:
+    """Je Lücke: Wirkung und ein Knopf, der die geführte Eingabe öffnet."""
+    current = st.session_state.get("fix_gap")
+    for g in gaps:
+        st.markdown(f"**{escape(g.text)}**<div class='ba-note'>betrifft: "
+                    f"{escape(', '.join(g.affected) or 'nur Kontrollen')}</div>", unsafe_allow_html=True)
+        if current == g.key:
+            _gap_form(case, g)
+        elif st.button("Jetzt ergänzen", key=f"fix_{g.key}", icon=":material/edit:"):
+            st.session_state["fix_gap"] = g.key
+            st.rerun()
+
+
+def _gap_form(case: AnalysisCase, gap: Gap) -> None:
+    """Geführte Eingabe: was fehlt, wo es steht, Antwort je Jahr, Seite, speichern."""
+    with st.container(border=True, key=f"form_{gap.key}"):
+        what, place = completion.explain(gap), completion.where(case, gap)
+        if what:
+            st.markdown(f"**Was fehlt?** {escape(what)}")
+        if place:
+            st.markdown(f"**Wo steht es?** {escape(place)}")
+        base, answers = f"{case.case_id}_{gap.key}", {}
+        opts = completion.options(gap)
+        for y in gap.years:
+            hint = completion.suggest(case, gap, y)
+            if hint is not None:
+                st.info(f"Vorschlag für {y}: **{amount(hint.value)}**. {hint.text}", icon=":material/lightbulb:")
+            zero = hint is not None and hint.value == 0
+            choice = st.radio(f"{y}: Was steht im Bericht?", opts, key=f"opt_{base}_{y}",
+                              index=opts.index(completion.OPT_ZERO) if zero else 0)
+            vals = {}
+            known = [v for f in gap.fields if (v := case.get(f, y)) is not None and v.effective_value is not None]
+            if known:
+                st.caption("Bereits gelesen: " + "; ".join(f"{v.field_name} {amount(v.effective_value)} ({v.location or '–'})"
+                                                           for v in known))
+            if choice == completion.OPT_AMOUNT:
+                for f in completion.open_fields(case, gap, y):
+                    v = case.get(f, y)
+                    unit = (v.unit if v else None) or "Mio."
+                    unit = unit if "Aktie" in unit or "Stück" in unit else f"{unit} {case.base_currency() or ''}".strip()
+                    vals[f] = st.number_input(f"{FIELD_BY_ID[f].name} {y} ({unit})", key=f"val_{base}_{f}_{y}",
+                                              value=hint.value if hint is not None else None, step=None, format="%.10g",
+                                              placeholder="Betrag wie im Bericht")
+            answers[y] = (choice, vals)
+        ref = st.text_input("Seite im Bericht", value=completion.default_ref(case, gap), key=f"ref_{base}",
+                            placeholder="z. B. PDF-S. 256")
+        name = case.workflow.editor
+        if not name:
+            name = st.text_input("Ihr Name (dann gilt die Eingabe als geprüft)", key=f"name_{base}")
+        c1, c2 = st.columns(2)
+        if c1.button("Speichern und neu berechnen", type="primary", key=f"save_{gap.key}", width="stretch"):
+            problems = completion.save(case, gap, answers, ref, name)
+            for x in problems:
+                st.error(x)
+            if not problems:
+                case.workflow.editor = case.workflow.editor or name.strip()
+                st.session_state.pop("fix_gap", None)
+                bump_editor()
+                st.toast("Gespeichert. Alle Ergebnisse wurden neu berechnet.")
+                st.rerun()
+        if c2.button("Abbrechen", key=f"cancel_{gap.key}", width="stretch"):
+            st.session_state.pop("fix_gap", None)
+            st.rerun()
 
 
 def _year_label(res) -> str:
@@ -295,7 +389,25 @@ def _meta_editor(case: AnalysisCase) -> None:
     elif blockers:
         st.warning("Vor der Berechnung bitte entscheiden (Wert korrigieren oder „bestätigt“ setzen): " + "; ".join(blockers))
     if case.meta["standard"].value == "HGB" or case.meta["statement_type"].value == "Einzelabschluss":
-        st.warning("HGB-/Einzelabschlüsse werden nicht analysiert (nicht unterstützter Bereich).")
+        st.warning("HGB-/Einzelabschlüsse werden nicht analysiert (nicht unterstützter Bereich). Ist die Erkennung falsch, "
+                   "korrigieren Sie bitte den Wert.")
+
+
+def _load_sample(which: str, force: bool = False) -> None:
+    """Demo-/Testdaten nur auf Klick; ein Fall in Bearbeitung wird erst nach Zustimmung ersetzt."""
+    if in_progress(get_case()) and not force:
+        st.session_state["pending_sample"] = which
+        st.rerun()
+    if which == "test":
+        set_case(build_test_case(), None)
+    else:
+        from ..demo.builder import build_demo_case
+
+        set_case(build_demo_case(), None)
+    for k in ("pending_sample", "pending_import"):
+        st.session_state.pop(k, None)
+    st.session_state["show_upload"] = False
+    st.rerun()
 
 
 def page_report() -> None:
@@ -307,34 +419,23 @@ def page_report() -> None:
     with st.container(key="card_intro"):
         st.markdown("#### Zweck")
         st.write("Die Anwendung erstellt aus einem IFRS-Konzernabschluss einen **Analysevorschlag zur fachlichen "
-                 "Prüfung** aus Kreditgebersicht: Strukturbilanz, Erfolgsspaltung, Kennzahlen F1–F5 und E1–E5, ROI-Baum, "
+                 "Prüfung** aus Kreditgebersicht: Strukturbilanz, Erfolgsspaltung, Kennzahlen zu Finanz- und Erfolgslage, ROI-Baum, "
                  "Zeit- und Branchenvergleich. Analysezeitraum ist das Geschäftsjahr des hochgeladenen Berichts mit "
                  "Vorjahr. Sie vergibt **keinen Kreditscore und kein Kreditvotum**.")
-        c1, c2, c3 = st.columns(3)
-        if c1.button("Eigenen Geschäftsbericht analysieren", type="primary", key="btn_own",
-                     help="Schließt den aktuellen Fall (auch den Demofall). Es werden keine Werte übernommen."):
-            clear_case()
+        c1, c2 = st.columns(2)
+        if c1.button("Eigene Datei analysieren", type="primary", key="btn_own", width="stretch",
+                     help="Öffnet den Upload. Der aktuelle Fall bleibt bestehen, bis Sie die neue Datei starten."):
             st.session_state["show_upload"] = True
             st.rerun()
-        if c2.button("Demofall adidas 2024 laden", key="btn_demo",
+        if c2.button("Demofall adidas 2024 laden", key="btn_demo", width="stretch",
                      help="Hinterlegte Beispieldaten, ohne API-Aufruf, über denselben Rechenkern."):
-            from ..demo.builder import build_demo_case
-
-            set_case(build_demo_case(), None)
-            st.session_state["show_upload"] = False
-            st.rerun()
-        with c3.popover("Weitere Optionen"):
+            _load_sample("demo")
+        with st.popover("Weitere Optionen"):
             if st.button("Technischen Testdatensatz laden (simuliert)", key="btn_test"):
-                set_case(build_test_case(), None)
-                st.rerun()
-            up = st.file_uploader("Analysefall aus JSON importieren (z. B. zur Prüfung übergeben)", type=["json"],
-                                  key="json_import")
-            if up is not None and st.button("Import starten", key="btn_import"):
-                try:
-                    set_case(import_case(up.getvalue()), None)
-                    st.rerun()
-                except ImportProblem as exc:
-                    st.error(str(exc))
+                _load_sample("test")
+        if st.session_state.get("pending_sample") and in_progress(case):
+            if confirm_replace("sample") and st.button("Jetzt laden", key="btn_sample_go"):
+                _load_sample(st.session_state["pending_sample"], force=True)
         if case is None:
             st.info("Keine Analyse geladen. Laden Sie einen Geschäftsbericht hoch oder öffnen Sie den Demofall. "
                     "Daten bleiben nur in dieser Browsersitzung erhalten; nach dem Neuladen der Seite beginnt eine neue, "
@@ -343,7 +444,7 @@ def page_report() -> None:
     api = config.api_status()
     if case is None or case.mode != MODE_DEMO or st.session_state.get("show_upload"):
         with st.container(key="card_upload"):
-            st.markdown("#### Geschäftsbericht hochladen")
+            st.markdown("#### Datei hochladen")
             problem = config.config_problem()
             if not problem:
                 st.success(f"KI-Extraktion konfiguriert: {api['provider_label']} · Modell `{api['model']}`"
@@ -356,45 +457,16 @@ def page_report() -> None:
                            "Community Cloud hinterlegen.")
             st.caption(config.data_flow_text())
             _api_diagnosis()
-            uploaded = st.file_uploader("Geschäftsbericht (PDF, textbasiert)", type=["pdf"], key="pdf_upload")
-            new_doc = uploaded is not None and (case is None or case.doc_hash != file_hash(uploaded.getvalue()))
-            if case is not None and new_doc:
-                st.info("„Analyse starten“ legt einen **neuen** Analysefall an; Werte und Entscheidungen des bisherigen "
-                        "Falls werden nicht übernommen.")
-            if st.button("Analyse starten", type="primary", disabled=uploaded is None, key="btn_start"):
-                _start_analysis(uploaded.getvalue(), uploaded.name)
-                st.session_state["show_upload"] = False
-                st.rerun()
-            if st.session_state.get("upload_error"):
-                st.error(st.session_state["upload_error"])
-        with st.expander("Alternative (optional): Rohwerte aus Excel-/CSV-Vorlage importieren"):
-            st.caption("Für Fälle ohne verwertbares PDF oder zum Testen. Nur die Vorlage der App wird unterstützt. "
-                       "Importierte Werte haben keine PDF-Seite und keinen Originalbeleg; sie werden wie KI-Werte in "
-                       "Schritt 1 geprüft und bestätigt. Leere Zellen gelten als fehlend (nicht 0). Den Berichtsrahmen "
-                       "(Unternehmen, Standard, Abschlussart, GuV-Verfahren) tragen Sie danach selbst ein.")
-            yrs = first_year_guess(case)
-            d1, d2 = st.columns(2)
-            d1.download_button("Vorlage als Excel (.xlsx)", template_xlsx(yrs), file_name=f"{TEMPLATE_NAME}.xlsx",
-                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                               key="tpl_xlsx")
-            d2.download_button("Vorlage als CSV (;)", template_csv(yrs), file_name=f"{TEMPLATE_NAME}.csv",
-                               mime="text/csv", key="tpl_csv")
-            tab = st.file_uploader("Ausgefüllte Vorlage (.xlsx oder .csv)", type=["xlsx", "csv"], key="table_upload")
-            if st.button("Tabelle importieren", disabled=tab is None, key="btn_table_import"):
-                try:
-                    out = import_table(tab.getvalue(), tab.name)
-                    for w in out.warnings[:20]:
-                        out.case.messages.append(("warning", w))
-                    set_case(out.case, None)
-                    st.session_state["show_upload"] = False
-                    st.rerun()
-                except TableProblem as exc:
-                    st.error(str(exc))
+            upload_block(_start_analysis)
+            template_block(case)
 
+    if mapping_card():
+        return
     if case is None:
         return
     with st.container(key="card_status"):
         st.markdown("#### Bearbeitungsstatus")
+        status_card(case_status(case, get_result(case) if case.values and not frame_blockers(case) else None))
         c1, c2, c3 = st.columns([2, 1, 1])
         docs = ", ".join(f"{d.filename} ({d.role})" for d in case.documents) or case.filename
         c1.markdown(f"**Datenquelle:** {escape(MODE_LABELS.get(case.mode, case.mode))}  \n"
@@ -446,6 +518,7 @@ def page_report() -> None:
 # ==========================================================================
 # Schritt 1b – Werte prüfen und bestätigen
 # ==========================================================================
+REF_COL = "Fundstelle der Korrektur"
 AV_BY_LABEL = {v: k for k, v in AVAILABILITY_LABELS.items()}
 
 
@@ -475,6 +548,8 @@ def _on_values_edit(editor_key: str, value_keys: list[str]) -> None:
                 new_val = None
             apply_correction(case, v, None if new_val is None else float(new_val), reason)
             touched = True
+        if REF_COL in changes:
+            v.correction_ref = (changes[REF_COL] or "").strip()
         if "geprüft" in changes:
             if changes["geprüft"]:
                 confirm_values(case, [v], name)
@@ -483,6 +558,44 @@ def _on_values_edit(editor_key: str, value_keys: list[str]) -> None:
         elif touched:
             confirm_values(case, [v], name)  # eine menschliche Korrektur ist zugleich eine Prüfung
     bump_editor()
+
+
+def _missing_card(case: AnalysisCase) -> None:
+    """Fehlende Angaben geführt ergänzen (dieselbe Eingabe wie auf den Ergebnisseiten)."""
+    if frame_blockers(case):
+        return
+    gaps = data_gaps(case, get_result(case))
+    with st.container(key="card_missing"):
+        st.markdown("#### Fehlende Angaben ergänzen")
+        if not gaps:
+            st.success("Keine Pflichtangabe fehlt.")
+            return
+        st.write("Zu jeder Lücke zeigt die App, was gesucht wird und wo es im Bericht steht. Nach dem Speichern wird alles "
+                 "neu berechnet. Nicht gefundene Angaben dürfen offen bleiben; sie werden vor der Freigabe begründet.")
+        _gap_list(case, gaps)
+
+
+def _correct_form(case: AnalysisCase, v) -> None:
+    """Falsch gelesenen Wert mit einem Betrag und der Seite berichtigen."""
+    st.markdown("**Stimmt der Wert nicht?** Richtigen Betrag und Seite eintragen; der gelesene Wert bleibt gespeichert.")
+    k = f"{case.case_id}_{v.key}_{st.session_state.get('editor_rev', 0)}"
+    c1, c2 = st.columns(2)
+    new = c1.number_input(f"Richtiger Betrag ({v.unit or 'Mio.'} {v.currency or ''})".replace(" )", ")"), value=None,
+                          step=None, format="%.10g", key=f"fixval_{k}", placeholder="Betrag wie im Bericht")
+    ref = c2.text_input("Seite im Bericht", value=v.correction_ref or (f"PDF-S. {v.pdf_page}" if v.pdf_page else ""),
+                        key=f"fixref_{k}")
+    c1, c2 = st.columns(2)
+    if c1.button("Berichtigung speichern", key="btn_fix_value", width="stretch", disabled=new is None):
+        v.correction_ref = ref.strip()
+        apply_correction(case, v, float(new), "falsch gelesenen Betrag anhand des Berichts berichtigt")
+        confirm_values(case, [v], case.workflow.editor)
+        bump_editor()
+        st.rerun()
+    if c2.button("Gelesener Wert stimmt", key="btn_value_ok", width="stretch",
+                 disabled=v.effective_value is None or v.checked_individually):
+        confirm_values(case, [v], case.workflow.editor)
+        bump_editor()
+        st.rerun()
 
 
 def page_data() -> None:
@@ -507,10 +620,11 @@ def page_data() -> None:
             st.info("Noch keine Rohwerte. Werte können nach einer Extraktion bzw. im Demofall bearbeitet werden.")
             return
         name = _editor_name_input(case, f"editor_name_data_{case.case_id}")
-        todo, open_ = values_to_confirm(case), unconfirmed(case)
-        done = len(todo) - len(open_)
-        st.progress(done / len(todo) if todo else 1.0,
-                    text=f"{done} von {len(todo)} Pflichtwerten (Geschäftsjahr und Vorjahr) geprüft und übernommen")
+        cc = check_counts(case)
+        done = cc.total - cc.open
+        st.progress(done / cc.total if cc.total else 0.0,
+                    text=f"{done} von {cc.total} vorhandenen Pflichtwerten (Geschäftsjahr und Vorjahr) geprüft"
+                         + (f" · {cc.missing} fehlen" if cc.missing else ""))
         c1, c2, c3 = st.columns([1.2, 1, 1])
         scope = c1.segmented_control("Umfang", ["Pflichtwerte", "Alle Felder"], default="Pflichtwerte",
                                      key="data_scope") or "Pflichtwerte"
@@ -520,12 +634,12 @@ def page_data() -> None:
         vals = [v for v in case.values
                 if (scope == "Alle Felder" or (v.fdef and v.fdef.scope == SCOPE_CORE and v.fiscal_year in years))
                 and (not only_open or v.status in (STATUS_MISSING, STATUS_UNCLEAR))
-                and (not only_unconfirmed or not v.confirmed)]
+                and (not only_unconfirmed or not is_checked(v))]
         rows, keys = [], []
         for v in vals:
             keys.append(v.key)
             rows.append({
-                "geprüft": v.confirmed,
+                "geprüft": is_checked(v),
                 "Position": v.field_name, "Jahr": v.fiscal_year,
                 "Wirksamer Wert": format_value(v.effective_value) if v.effective_value is not None else "–",
                 "Einheit": f"{v.unit or ''} {v.currency or ''}".strip(), "Status": STATUS_SHORT[v.status],
@@ -533,16 +647,16 @@ def page_data() -> None:
                 "enthalten in": v.contained_in,
                 "Original (gedruckt)": v.value_as_printed or "–",
                 "Korrigierter Wert": v.corrected_value, "Korrekturgrund": v.correction_reason,
-                "PDF-Seite": v.pdf_page, "gedr. Seite": v.printed_page or "",
+                REF_COL: v.correction_ref, "Fundstelle": v.location if not v.correction_ref else "",
                 "Originalbezeichnung": v.label_original or "", "Beleg": v.evidence or "",
                 "Fundstellenprüfung (technisch)": v.evidence_check, "Hinweis": v.note,
-                "geprüft von": (f"{v.confirmed_by or '–'} · {v.confirmed_at[:16].replace('T', ' ')}"
-                                if v.confirmed else ""),
+                "geprüft von": (f"{v.confirmed_by or '–'} · {v.confirmed_at[:16].replace('T', ' ')} · "
+                                f"{CONFIRM_LABELS.get(v.confirm_mode, 'Prüfart unbekannt')}" if v.confirmed else ""),
             })
         df = pd.DataFrame(rows)
         editor_key = (f"values_editor_{case.case_id}_{st.session_state.get('editor_rev', 0)}_{scope}_{only_open}_"
                       f"{only_unconfirmed}")
-        editable = ["geprüft", "Korrigierter Wert", "Korrekturgrund", "Verfügbarkeit", "enthalten in"]
+        editable = ["geprüft", "Korrigierter Wert", "Korrekturgrund", REF_COL, "Verfügbarkeit", "enthalten in"]
         if len(df):
             st.data_editor(
                 df, key=editor_key, hide_index=True, width="stretch", height=min(36 * (len(df) + 1) + 4, 640),
@@ -551,7 +665,7 @@ def page_data() -> None:
                     "geprüft": st.column_config.CheckboxColumn("geprüft ✎", help="Wert anhand der Fundstelle geprüft "
                                                                                  "und übernommen"),
                     "Jahr": st.column_config.NumberColumn(format="%d"),
-                    "PDF-Seite": st.column_config.NumberColumn(format="%d"),
+                    REF_COL: st.column_config.TextColumn("Fundstelle der Korrektur ✎", help="z. B. PDF-S. 285, Note 11"),
                     "Verfügbarkeit": st.column_config.SelectboxColumn("Verfügbarkeit ✎",
                                                                       options=list(AVAILABILITY_LABELS.values())),
                     "Korrigierter Wert": st.column_config.NumberColumn("Korrigierter Wert ✎",
@@ -564,47 +678,40 @@ def page_data() -> None:
             )
         else:
             st.success("Keine Werte in dieser Auswahl.")
-        pending = [v for v in vals if not v.confirmed]
-        if st.button(f"Angezeigte Werte als „geprüft und übernommen“ markieren ({len(pending)})", key="btn_confirm_all",
-                     disabled=not pending or not name,
-                     help="Nur verwenden, wenn Sie die angezeigten Werte anhand der Fundstellen geprüft haben."):
-            confirm_values(case, pending, name)
-            bump_editor()
-            st.rerun()
         all_open = unconfirmed(case)
-        if st.button(f"Testbetrieb: alle Pflichtwerte auf einmal bestätigen ({len(all_open)})", key="btn_confirm_test",
-                     disabled=not all_open, icon=":material/science:",
-                     help="Nur für Tests der App. Im vorgesehenen Ablauf wird jeder Wert einzeln anhand der Fundstelle "
-                          "geprüft."):
-            confirm_values(case, all_open, (name or "Testlauf") + " (Testbetrieb)")
+        c1, c2 = st.columns([1, 1.6], vertical_alignment="center")
+        if c1.button("Alle Werte abhaken", key="btn_confirm_test", icon=":material/done_all:", width="stretch",
+                     disabled=not all_open):
+            confirm_values(case, all_open, name, mode=CONFIRM_TEST)
             bump_editor()
             st.rerun()
-        st.caption("Hinweis: Die Schaltfläche „Testbetrieb“ dient nur dem schnellen Testen. Vorgesehen ist die einzelne "
-                   "Bestätigung jedes Werts; im Änderungsprotokoll wird die Sammelbestätigung als Testbetrieb vermerkt.")
+        c2.caption("Nur zum Testen: hakt alle Werte auf einmal ab.")
         if not name:
             st.caption("Für die Bestätigung bitte zuerst den Namen der bearbeitenden Person eintragen.")
         st.caption("Die technische Fundstellenprüfung vergleicht Betrag und Bezeichnung mit dem PDF-Text. Sie ist keine "
                    "fachliche Bestätigung.")
 
     with st.container(key="card_evidence"):
-        st.markdown("#### Beleg ansehen")
-        with_src = [v for v in case.values if v.evidence or v.pdf_page]
+        st.markdown("#### Beleg ansehen und Wert berichtigen")
+        with_src = [v for v in case.values if v.evidence or v.pdf_page or v.source_ref]
         if not with_src:
             st.caption("Keine Belegtexte vorhanden.")
         else:
-            labels = {f"{v.field_name} {v.fiscal_year}" + (f" (PDF-S. {v.pdf_page})" if v.pdf_page else ""): v
-                      for v in with_src}
+            with_src.sort(key=lambda v: v.status != STATUS_UNCLEAR)      # unklare Werte zuerst
+            labels = {("⚠ unklar: " if v.status == STATUS_UNCLEAR else "") + f"{v.field_name} {v.fiscal_year}"
+                      + (f" ({v.location})" if v.location else ""): v for v in with_src}
             v = labels[st.selectbox("Wert auswählen", list(labels), key="evidence_select")]
             st.markdown(f"**Originalbezeichnung:** {escape(v.label_original or '–')}  \n"
                         f"**Gedruckter Betrag:** `{escape(v.value_as_printed or '–')}` · **Einheit:** "
                         f"{escape(v.unit or '?')} {escape(v.currency or '')} · **Stichtag:** {escape(v.stichtag or '–')}"
                         f"  \n**Quelldokument:** {escape(v.source_filename or '–')} (Hash "
-                        f"{escape((v.source_doc_hash or '')[:12])}) · gedruckte Seite {escape(v.printed_page or '–')}")
+                        f"{escape((v.source_doc_hash or '')[:12])}) · Fundstelle {escape(v.location or '–')}")
             st.code(v.evidence or "–", language=None)
             doc = get_doc()
             if doc is not None and v.pdf_page and v.source_doc_hash == doc.doc_hash:
                 with st.expander(f"Volltext PDF-Seite {v.pdf_page}"):
                     st.code(doc.page_text(v.pdf_page), language=None)
+            _correct_form(case, v)
 
     with st.container(key="card_checks"):
         st.markdown("#### Automatische Prüfung auf Widersprüche")
@@ -616,23 +723,20 @@ def page_data() -> None:
                                                                                                     "UV-"))]
             st.markdown(controls_table(ctl), unsafe_allow_html=True)
             unclear = [v for v in values_to_confirm(case) if v.status == STATUS_UNCLEAR]
-            missing = [v for v in values_to_confirm(case) if v.status == STATUS_MISSING]
             if unclear:
                 st.warning(f"{len(unclear)} Pflichtwerte sind als „unklar“ markiert (Fundstelle, Zuordnung oder Einheit "
-                           "unsicher): " + ", ".join(f"{v.field_name} {v.fiscal_year}" for v in unclear[:8]))
+                           "unsicher): " + ", ".join(f"{v.field_name} {v.fiscal_year}" for v in unclear[:8])
+                           + ". Oben unter „Beleg ansehen und Wert berichtigen“ prüfen.")
             if res.goodwill_open():
                 st.warning("Goodwill ist als „nicht separat ausgewiesen“ erfasst (" +
                            ", ".join(map(str, res.goodwill_open())) + "). Nach Formelblatt wird er vom Eigenkapital "
-                           "gekürzt: Betrag aus dem Anhang (Entwicklung der immateriellen Vermögenswerte) als "
-                           "korrigierten Wert eintragen und „Sonstige immaterielle Vermögenswerte“ = Bilanzzeile − "
-                           "Goodwill setzen.")
+                           "gekürzt: Betrag aus dem Anhang als korrigierten Wert eintragen; die Aufteilung der "
+                           "Bilanzzeile „Immaterielle Vermögenswerte“ rechnet die App.")
             if [c for c in ctl if c.name.startswith("AV-") and c.ok is False]:
                 st.caption("AV-Kontrolle nicht erfüllt: Die Differenz wird als Restgröße dem AV zugeordnet (Summen "
                            "bleiben richtig). Meist ist eine Bilanzzeile keinem Feld zugeordnet oder als „nicht separat“ "
                            "erfasst – bitte in der Bilanz nachsehen und das passende Feld korrigieren.")
-            if missing:
-                st.info(f"{len(missing)} Pflichtwerte fehlen – fehlend ist nicht null; betroffene Kennzahlen werden als "
-                        "„nicht berechenbar“ gekennzeichnet.")
+    _missing_card(case)
 
     if case.change_log:
         with st.expander("Änderungsprotokoll"):
@@ -780,13 +884,17 @@ def page_structure() -> None:
         for y in res.years:
             for it in res.structures[y].reserve_items:
                 rows.append({"Jahr": y, "Gruppe": it.label, "Buchwert": amount(it.book), "Zeitwert": amount(it.fair),
-                             "Reserve (+) / Last (−)": amount(it.amount) if it.amount is not None else "–",
+                             "Reserve (+) / Last (−)": amount(it.amount) if it.amount is not None else NOT_DETERMINED,
                              "Status": it.state, "Hinweis": it.note})
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         open_ = res.reserves_open()
         if open_:
-            st.warning("Nicht ermittelbar: " + "; ".join(f"{y}: {', '.join(g)}" for y, g in open_.items())
-                       + ". Bitte oben die Anhangangaben eintragen oder mit Begründung „kein Ansatz“ festlegen.")
+            st.warning("Nicht ermittelbar (n. e.): " + "; ".join(f"{y}: {', '.join(g)}" for y, g in open_.items())
+                       + ". Diese Korrekturen sind nicht berücksichtigt – sie gelten nicht als 0. Bitte oben die "
+                         "Anhangangaben eintragen oder mit Begründung „kein Ansatz“ festlegen.")
+            hint = search_hint_for(case, tuple(f for g in RESERVE_GROUPS for f in g[2:4]))
+            if hint:
+                st.info(f"Suchhilfe: {hint}", icon=":material/search:")
         elif all(it.state == RS_DONE for y in res.years for it in res.structures[y].reserve_items):
             st.success("Stille Reserven/Lasten für alle Gruppen ermittelt.")
         with st.expander("Weitere Finanzinstrumente ergänzen (optional)"):
@@ -958,7 +1066,10 @@ def page_split() -> None:
                        f"{sp.b_source or 'nicht ermittelbar'}; Betriebsleistung (bereinigt) {amount(sp.betriebsleistung)},"
                        f" Betriebsaufwand (bereinigt, Restgröße) {amount(sp.betriebsaufwand)}. Stand: {sp.state_label}.")
             for k, why in sp.missing.items():
-                st.warning(f"{k} {y} nicht ermittelbar: {why}")
+                st.warning(f"Topf {k} {y} ist noch nicht berechenbar, weil eine Angabe fehlt. Bitte oben unter "
+                           "„Vorläufig … hier ergänzen“ eintragen.")
+                with st.popover("Technischer Grund"):
+                    st.caption(why)
             for d in sp.deviations:
                 st.warning(d)
     with st.container(key="card_split_ctl"):
@@ -999,46 +1110,48 @@ def page_industry() -> None:
         else:
             st.info(why)
         if case.industry_confirmed:
-            st.success("Gewählt: " + (ds[case.industry_dataset].label if case.industry_dataset in ds else NO_DS))
+            st.success("Bestätigt: " + (ds[case.industry_dataset].label if case.industry_dataset in ds else NO_DS))
         else:
-            st.warning("Die Vergleichsbranche ist noch nicht vom Menschen gewählt bzw. bestätigt.")
-        c1, c2 = st.columns(2)
-        if sug and c1.button("Vorschlag übernehmen", key="btn_ds_suggest", type="primary"):
-            _set_dataset(case, sug, "Vorschlag der App übernommen")
-            st.rerun()
-        if c2.button("Aktuelle Auswahl bestätigen", key="btn_ds_confirm"):
-            _set_dataset(case, case.industry_dataset if case.industry_dataset in ds else None, "Auswahl bestätigt")
-            st.rerun()
+            st.warning("Noch nicht bestätigt – bis dahin zeigt die App keinen Branchenvergleich.")
         options = [NO_DS] + list(ds)
-        cur = case.industry_dataset if case.industry_dataset in ds else NO_DS
-        choice = st.selectbox("Bundesbank-Datensatz", options, index=options.index(cur),
+        cur = case.industry_dataset if case.industry_dataset in ds else (
+            sug if sug and not case.industry_confirmed else NO_DS)
+        choice = st.selectbox("Branche und Ausgabe der Bundesbank-Statistik", options, index=options.index(cur),
                               format_func=lambda k: ds[k].label if k in ds else k,
                               key=f"ds_{case.case_id}_{cur}")
-        new = choice if choice in ds else None
-        if new != (case.industry_dataset if case.industry_dataset in ds else None):
-            _set_dataset(case, new, "Auswahl durch den Menschen")
+        chosen = choice if choice in ds else None
+        changed = not case.industry_confirmed or chosen != active_dataset(case)
+        if case.industry_confirmed and changed:
+            st.warning("Geänderte Auswahl noch nicht bestätigt – es gilt weiter der bestätigte Datensatz.")
+        if st.button("Auswahl bestätigen", key="btn_ds_confirm", type="primary", disabled=not changed):
+            _set_dataset(case, chosen, "Vorschlag der App übernommen" if chosen and chosen == sug
+                         else "Auswahl durch den Menschen")
             st.rerun()
-        if case.industry_dataset in ds:
-            meta = ds[case.industry_dataset].meta
+        if chosen:
+            meta = ds[chosen].meta
             st.markdown(f"**Herausgeber:** {escape(meta['herausgeber'])} · **Publikation:** {escape(meta['publikation'])}"
                         f" · **Ausgabe:** {escape(meta['ausgabe'])} · **Seite:** {escape(meta['seite_tabelle'])}  \n"
                         f"**Branche:** {escape(meta['branche'])} ({escape(meta['wz_code'])}) · **Größenklasse:** "
                         f"{escape(meta['groessenklasse'])} · **Rechtsform:** {escape(meta['rechtsform'])} · "
                         f"**Statistik:** {escape(meta['statistik'])} · **Bezugsjahre:** "
-                        f"{', '.join(map(str, ds[case.industry_dataset].years()))}  \n"
+                        f"{', '.join(map(str, ds[chosen].years()))}  \n"
                         f"**Prüfstatus:** {escape(meta['pruefstatus'])}  \nQuelle: {escape(meta['quelle_url'])}")
-            note = year_note(res, case.industry_dataset)
+            newest = sug if sug and sug != chosen and ds[sug].meta["branche"] == meta["branche"] else None
+            if newest:
+                st.warning(f"Es gibt eine neuere, gegen das Original geprüfte Ausgabe: {ds[newest].label}.")
+            note = year_note(res, chosen)
             if note:
                 st.warning(note)
-            st.caption(f"Referenzdatei-Version: {DATA_VERSION}. Bundesbank-Werte beruhen auf HGB-Einzelabschlüssen; "
-                       "das Unternehmen berichtet einen IFRS-Konzernabschluss.")
+            st.caption("Bundesbank-Werte beruhen auf HGB-Einzelabschlüssen; das Unternehmen berichtet einen "
+                       "IFRS-Konzernabschluss.")
     if case.industry_confirmed:
         st.page_link(PAGES["metrics"], label="Weiter: Kennzahlen im Zeit- und Branchenvergleich",
                      icon=":material/arrow_forward:")
     with st.expander("Details für Prüfer"):
         _reviewer_notes(["OP-F07", "OP-F06"])
-        if case.industry_dataset in ds:
-            st.caption(escape(ds[case.industry_dataset].meta["pruefnotiz"]))
+        st.caption(f"Referenzdatei-Version: {DATA_VERSION}")
+        for d in ds.values():
+            st.caption(escape(f"{d.label}: {d.meta['pruefnotiz']}"))
 
 
 # ==========================================================================
@@ -1048,16 +1161,30 @@ def _on_select_metrics(key: str) -> None:
     case = get_case()
     if case is not None:
         labels = st.session_state.get(key, [])
-        case.selected_metrics = [m.metric_id for m in METRICS if f"{m.code} {m.name}" in labels]
+        case.selected_metrics = [m.metric_id for m in METRICS if m.name in labels]
+
+
+CHART_NAMES = {"eigenkapitalquote_bereinigt": "Eigenkapitalquote", "schuldentilgungsfaehigkeit": "Schuldentilgung",
+               "gesamtkapitalrentabilitaet": "Gesamtkapitalrent.", "umsatzrentabilitaet_vereinfacht": "Umsatzrent. (einf.)",
+               "umsatzrentabilitaet_bereinigt": "Umsatzrent. (ber.)", "roi": "ROI", "kundenziel": "Kundenziel",
+               "umsatzveraenderung": "Umsatzveränderung"}
 
 
 def _dot(color: str) -> str:
     return f'<span class="ba-dot" style="background:{color};margin:0 .35rem 0 0"></span>'
 
 
+HYP_TEXT = {"↑": "höherer Wert", "↓": "niedrigerer Wert"}
+
+
+def _soft_hyphens(name: str) -> str:
+    """Trennstellen für lange Kennzahlnamen, damit die Tabelle auch in schmalen Fenstern vollständig sichtbar ist."""
+    return re.sub(r"(tilgungs|kapital|umsatz)(?=fähig|rentab|quote)", "\\1&shy;", name, flags=re.I)
+
+
 def _metrics_html(case: AnalysisCase, res, comps: dict) -> str:
-    head = (f"<tr><th>Kennzahl</th><th>{res.t1 or 't−1'}</th><th>{res.t}</th><th>Veränd.</th>"
-            "<th>Zeitvergleich</th><th>Branche</th><th>vs. Branche</th></tr>")
+    head = (f"<tr><th>Kennzahl</th><th>{res.t1 or 't−1'}</th><th>{res.t}</th><th style='text-align:left'>Zeitvergleich</th>"
+            "<th style='text-align:left'>Gegenüber der Branche</th></tr>")
     body = []
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
@@ -1067,18 +1194,20 @@ def _metrics_html(case: AnalysisCase, res, comps: dict) -> str:
         lv = lay_view(mid, res, case.meta["company"].value or "", c)
         branch = "–"
         if c is not None and c.ref is not None:
-            branch = escape(c.ref.printed + (" %" if c.ref.unit == "%" else "")) + f"<div class='ba-note'>{c.ref.year}</div>"
-        judg = (f"<span style='color:{lv.branch_color};font-weight:600' title='{escape(lv.branch_judgement)}'>"
-                f"{_dot(lv.branch_color)}{escape(lv.branch_judgement.split(' ')[0])}</span>"
-                if lv.branch_judgement else "–")
+            branch = ""
+            if lv.branch_judgement:
+                branch = (f"<span class='ba-nw' style='color:{lv.branch_color};font-weight:600' "
+                          f"title='{escape(lv.branch_judgement)}'>{_dot(lv.branch_color)}"
+                          f"{escape(lv.branch_judgement.split(' ')[0])}</span>")
+            branch += (f"<div class='ba-note'>Branche {escape(ref_value(c.ref))} ({c.ref.year})"
+                       + (f"<br>{LIMITED_NOTE}" if c.limited else "") + "</div>")
         body.append(
-            f"<tr><td><b>{escape(md.code)}</b> {escape(md.name)}<div class='ba-note'>Hypothese {escape(md.hypothesis)}"
+            f"<tr><td><b>{_soft_hyphens(escape(md.name))}</b><div class='ba-note'>günstig: {HYP_TEXT.get(md.hypothesis, '–')}"
             f"</div></td><td class='ba-nw'>{escape(metric_value(prev, short=True))}</td>"
             f"<td class='ba-nw'>{escape(metric_value(cur, short=True))}</td>"
-            f"<td class='ba-nw'>{escape(metric_change(cur, prev))}</td>"
-            f"<td class='ba-nw' style='color:{lv.color};font-weight:600;text-align:left'>{_dot(lv.color)}"
-            f"{escape(lv.arrow)} {escape(lv.tendency)}</td><td class='ba-nw'>{branch}</td>"
-            f"<td class='ba-nw' style='text-align:left'>{judg}</td></tr>")
+            f"<td style='text-align:left'><span class='ba-nw' style='color:{lv.color};font-weight:600'>{_dot(lv.color)}"
+            f"{escape(lv.arrow)} {escape(lv.tendency)}</span><div class='ba-note'>{escape(metric_change(cur, prev))}</div>"
+            f"</td><td style='text-align:left'>{branch}</td></tr>")
     return (f'<div class="ba-scroll"><table class="ba-table"><thead>{head}</thead><tbody>{"".join(body)}</tbody>'
             '</table></div>')
 
@@ -1092,17 +1221,17 @@ def page_metrics() -> None:
     res = get_result(case)
     _provisional(case, res)
     if not case.industry_confirmed:
-        st.warning("Die Vergleichsbranche ist noch nicht gewählt – der Branchenvergleich ist vorläufig.")
+        st.info("Die Vergleichsbranche ist noch nicht bestätigt – deshalb wird hier kein Branchenvergleich gezeigt.")
         st.page_link(PAGES["industry"], label="Vergleichsbranche wählen", icon=":material/arrow_back:")
-    comps = {c.metric_id: c for c in compare(res, case.industry_dataset) if c.year == res.t}
+    comps = {c.metric_id: c for c in compare(res, active_dataset(case)) if c.year == res.t}
     with st.container(key="card_mtable"):
         st.markdown(f"#### Zeit- und Branchenvergleich {_year_label(res)}")
         st.markdown(_metrics_html(case, res, comps), unsafe_allow_html=True)
         st.caption("Grün = in Richtung der Arbeitshypothese verbessert bzw. besser als die Branche; rot = das Gegenteil; "
                    "grau = keine eindeutige Richtung oder kein Vergleich. Quoten in %, Veränderungen in Prozentpunkten "
-                   "(PP); E1 als Faktor. ⚠ = nicht wie üblich interpretierbar. ¹ Alle Bilanzgrößen als Jahresendwerte "
+                   "(PP). ⚠ = nicht wie üblich interpretierbar. Alle Bilanzgrößen als Jahresendwerte "
                    "(31.12.), keine Durchschnittswerte.")
-        note = year_note(res, case.industry_dataset)
+        note = year_note(res, active_dataset(case))
         if note:
             st.caption(note)
     with st.container(key="card_lay"):
@@ -1110,8 +1239,8 @@ def page_metrics() -> None:
         for mid in res.selected:
             lv = lay_view(mid, res, case.meta["company"].value or "", comps.get(mid))
             md = METRIC_BY_ID[mid]
-            st.markdown(f"{_dot(lv.color)}<b>{escape(md.code)} {escape(md.name)}</b> {escape(lv.arrow)} – "
-                        f"{escape(lv.sentence)}<div class='ba-note'>{escape(lv.meaning)}</div>", unsafe_allow_html=True)
+            st.markdown(f"{_dot(lv.color)}<b>{escape(md.name)}</b> {escape(lv.arrow)} – "
+                        f"{escape(lv.sentence).replace(' %', chr(160) + '%')}<div class='ba-note'>{escape(lv.meaning)}</div>", unsafe_allow_html=True)
         st.caption(f"Textbausteine: {TEXT_STATUS}. Die Sätze werden ohne KI aus den Werten des Berichts gebildet.")
     with st.container(key="card_chart"):
         st.markdown("#### Entwicklung je Kennzahl")
@@ -1123,9 +1252,9 @@ def page_metrics() -> None:
                 if not (r and r.available):
                     continue
                 if md.unit == UNIT_QUOTE:
-                    chart_rows.append({"Kennzahl": md.code, "Jahr": str(y), "Wert in %": r.value * 100})
+                    chart_rows.append({"Kennzahl": CHART_NAMES.get(mid, md.name), "Jahr": str(y), "Wert in %": r.value * 100})
                 elif md.unit == UNIT_FACTOR and r.growth is not None:
-                    chart_rows.append({"Kennzahl": f"{md.code} (Wachstum)", "Jahr": str(y), "Wert in %": r.growth * 100})
+                    chart_rows.append({"Kennzahl": CHART_NAMES.get(mid, md.name), "Jahr": str(y), "Wert in %": r.growth * 100})
         if chart_rows:
             df = pd.DataFrame(chart_rows)
             order = list(dict.fromkeys(df["Kennzahl"]))
@@ -1134,25 +1263,24 @@ def page_metrics() -> None:
                 y=alt.Y("Wert in %:Q", title=None),
                 color=alt.Color("Jahr:N", scale=alt.Scale(range=["#9db7f0", "#1f3fbf"]), legend=None),
                 tooltip=["Kennzahl", "Jahr", alt.Tooltip("Wert in %:Q", format=".2f")],
-            ).properties(width=105, height=130).facet(
-                facet=alt.Facet("Kennzahl:N", sort=order, title=None), columns=6,
+            ).properties(width=125, height=130).facet(
+                facet=alt.Facet("Kennzahl:N", sort=order, title=None), columns=3,
             ).resolve_scale(y="independent")
             st.altair_chart(chart)
-            st.caption("Jede Kennzahl hat eine eigene Skala, damit auch kleine Werte sichtbar sind. E1 als Wachstum in % "
-                       "(Faktor − 1).")
+            st.caption("Jede Kennzahl hat eine eigene Skala, damit auch kleine Werte sichtbar sind.")
     with st.container(key="card_select"):
         st.markdown("#### Kennzahlenauswahl")
         key = f"metric_select_{case.case_id}"
-        options = [f"{m.code} {m.name}" for m in METRICS]
+        options = [m.name for m in METRICS]
         if key not in st.session_state:
-            st.session_state[key] = [f"{METRIC_BY_ID[x].code} {METRIC_BY_ID[x].name}" for x in res.selected]
+            st.session_state[key] = [METRIC_BY_ID[x].name for x in res.selected]
         st.multiselect("Diese Auswahl steuert Zeitvergleich und PDF-Bericht.", options, key=key,
                        on_change=_on_select_metrics, args=(key,))
     st.caption("Je Kennzahl aufklappbar: Kennzahl → abgeleitete Größe → Rohwert → Beleg, mit Definitionsquelle und "
                "Prüfstatus (Details für Prüfer).")
     for mid in res.selected:
         md = METRIC_BY_ID[mid]
-        with st.expander(f"{md.code} {md.name} – Formel, Herleitung und Details für Prüfer"):
+        with st.expander(f"{md.name} – Formel, Herleitung und Details für Prüfer"):
             _render_trace(case, res, mid, comps.get(mid))
     with st.container(key="card_catalog"):
         st.markdown("#### Kennzahlenkatalog – Erweiterungen (nicht umgesetzt)")
@@ -1165,7 +1293,7 @@ def _render_trace(case, res, mid: str, comp=None) -> None:
 
     tv = build_trace(case, res, mid)
     md = METRIC_BY_ID[mid]
-    st.markdown(f"**Formel:** {escape(md.formula)} · **Basis:** {escape(md.basis)} · **Arbeitshypothese:** "
+    st.markdown(f"**Kennung:** {md.code} · **Formel:** {escape(md.formula)} · **Basis:** {escape(md.basis)} · **Arbeitshypothese:** "
                 f"{md.hypothesis}")
     st.caption(escape(md.explanation))
 
@@ -1329,6 +1457,37 @@ def page_qual() -> None:
 # ==========================================================================
 # Schritt 5a – Prüfliste und Freigabe (Vier-Augen-Prinzip)
 # ==========================================================================
+def _limitations_card(case: AnalysisCase, res) -> None:
+    """Datenlücken mit Wirkung und Begründung – Grundlage einer Freigabe mit Einschränkungen."""
+    gaps = data_gaps(case, res)
+    if not gaps:
+        return
+    wf = case.workflow
+    reasons = current_reasons(case, gaps)
+    editable = wf.status in ("Entwurf", WF_QUERY)
+    with st.container(key="card_limits"):
+        st.markdown(f"#### Einschränkungen ({len(gaps)})")
+        st.write("Diese Angaben fehlen. Ergänzen Sie sie in Schritt 1 bzw. 2 oder begründen Sie, warum die Analyse trotzdem "
+                 "verwendbar ist. Möglich ist dann nur eine **Freigabe mit Einschränkungen**; die Einschränkungen stehen auf "
+                 "der ersten Seite des PDF-Berichts.")
+        if editable:
+            with st.form(key=f"form_limits_{case.case_id}"):
+                common = st.text_input("Gemeinsame Begründung für alle noch leeren Zeilen (optional)")
+                new = {}
+                for g in gaps:
+                    new[g.key] = st.text_input(f"{g.text} – betrifft: {', '.join(g.affected) or 'Kontrollen'}",
+                                               value=reasons[g.key], key=f"limit_{g.key}_{'_'.join(map(str, g.years))}",
+                                               placeholder="Warum ist die Einschränkung vertretbar?",
+                                               help=g.note or None)
+                if st.form_submit_button("Begründungen speichern"):
+                    set_gap_reasons(case, gaps, {k: v.strip() or common.strip() for k, v in new.items()})
+                    st.rerun()
+        else:
+            st.dataframe(pd.DataFrame([{"Fehlende Angabe": g.text, "betrifft": ", ".join(g.affected) or "Kontrollen",
+                                        "Begründung": reasons[g.key] or "–"} for g in gaps]), hide_index=True,
+                         width="stretch")
+
+
 def page_review() -> None:
     st.title("Schritt 5 · Prüfliste und Freigabe")
     case = _require_case()
@@ -1339,17 +1498,20 @@ def page_review() -> None:
     wf = case.workflow
     with st.container(key="card_wf_state"):
         st.markdown("#### Stand der Analyse")
-        color = {WF_RELEASED: "#1b7f3b", WF_REVIEW: "#2f5d9c", WF_QUERY: "#b00020"}.get(wf.status, "#8a94a6")
+        color = {WF_RELEASED: "#1b7f3b", WF_LIMITED: "#a15c00", WF_TEST: "#6b3fa0", WF_REVIEW: "#2f5d9c", WF_QUERY: "#b00020"}.get(wf.status, "#8a94a6")
         st.markdown(f"Status: <span class='ba-chip' style='background:{color}'>{escape(wf.status)}</span> "
                     f"Bearbeitung: **{escape(wf.editor or '–')}** · Prüfung: **{escape(wf.reviewer or '–')}**",
                     unsafe_allow_html=True)
+        status_card(case_status(case, res))
+        st.caption("✅ erledigt · 🟡 vorläufig (z. B. Angaben fehlen) · ⬜ offen")
         for s in step_states(case, res):
-            st.markdown(f"{'✅' if s.done else '⬜'} **{s.number} {escape(s.title)}** – {escape(s.detail)}")
+            st.markdown(f"{s.symbol} **{s.number} {escape(s.title)}** ({s.state_text}) – {escape(s.detail)}")
         if wf.status == WF_QUERY and wf.query_note:
             st.error(f"Rückfrage von {wf.reviewer}: {wf.query_note}")
     role = st.radio("Rolle", ["Bearbeitung", "Prüfung"], horizontal=True, key=f"role_{case.case_id}",
                     help="Keine Benutzerkonten: Die Rolle wird über diesen Schalter gewählt, die Namen werden "
                          "eingetragen. Gleiche Namen verhindern die Freigabe.")
+    _limitations_card(case, res)
     if role == "Bearbeitung":
         with st.container(key="card_wf_edit"):
             st.markdown("#### Zur Prüfung übergeben")
@@ -1362,7 +1524,7 @@ def page_review() -> None:
                 err = submit(case, res, name)
                 (st.error(err) if err else st.rerun())
             st.caption("Zur Übergabe an eine andere Person den Analysefall unter „PDF-Bericht“ als JSON sichern und dort "
-                       "über „Weitere Optionen › Analysefall aus JSON importieren“ öffnen lassen.")
+                       "über das Upload-Feld unter „Geschäftsbericht hochladen“ laden lassen.")
     else:
         with st.container(key="card_wf_review"):
             st.markdown("#### Prüfliste")
@@ -1374,9 +1536,19 @@ def page_review() -> None:
             for key, label in checklist_items(case, res):
                 checks[key] = st.checkbox(label, value=wf.checklist.get(key, False), key=f"chk_{key}_{case.case_id}",
                                           disabled=wf.status != WF_REVIEW)
+            gaps = data_gaps(case, res)
+            accept = False
+            if gaps:
+                accept = st.checkbox(f"Ich akzeptiere die {len(gaps)} oben aufgeführten Einschränkungen und ihre Wirkung auf "
+                                     "die Ergebnisse.", key=f"accept_{case.case_id}", disabled=wf.status != WF_REVIEW)
+            kind = release_kind(case, res)
+            if is_test_run(case):
+                st.warning("Simulierte Testdaten: Es ist nur eine Testfreigabe möglich.")
             c1, c2 = st.columns(2)
-            if c1.button("Freigeben", type="primary", key="btn_release", disabled=wf.status != WF_REVIEW):
-                err = release(case, res, reviewer, checks)
+            label = {WF_RELEASED: "Freigeben", WF_LIMITED: "Mit Einschränkungen freigeben", WF_TEST: "Testfreigabe erteilen"}
+            if c1.button(label[kind], type="primary", key="btn_release",
+                         disabled=wf.status != WF_REVIEW or (bool(gaps) and not accept)):
+                err = release(case, res, reviewer, checks, accept_limits=accept)
                 (st.error(err) if err else st.rerun())
             note = c2.text_area("Rückfrage an die bearbeitende Person", key=f"query_{case.case_id}",
                                 disabled=wf.status != WF_REVIEW)
@@ -1404,26 +1576,36 @@ def page_export() -> None:
     if case is None:
         return
     res = get_result(case)
-    released = case.workflow.status == WF_RELEASED
+    released = is_released(case)
     with st.container(key="card_summary"):
         st.markdown("#### Zusammenfassung")
         if frame_blockers(case):
             st.warning("Berichtsrahmen nicht eindeutig – Ergebnisse noch nicht berechenbar.")
         else:
+            text = unchecked_preview(case)
+            if text:
+                st.warning(text, icon=":material/visibility:")
             for line in summary_lines(case, res):
                 st.markdown(f"- {escape(line)}")
     with st.container(key="card_download"):
         st.markdown("#### PDF-Bericht mit Werten und Fundstellen")
         company = (case.meta["company"].value or "Analyse").split("(")[0].strip().replace(" ", "_").replace("&", "und")
-        base = f"Bilanzanalyse_{company}_{res.t or ''}" + ("_DEMO" if case.mode == MODE_DEMO else "")
+        base = f"Bilanzanalyse_{company}_{res.t or ''}" + ("_DEMO" if case.is_demo else "") + (
+            "_TESTDATEN" if is_test_run(case) else "")
         if released:
             pdf_key = (res.fingerprint, tuple(res.selected), case.industry_dataset, repr(case.qualitative),
-                       case.workflow.released_at)
+                       case.workflow.released_at, case.workflow.released_fingerprint)
             if st.session_state.get("pdf_cache_key") != pdf_key:
                 st.session_state["pdf_cache_key"] = pdf_key
                 st.session_state["pdf_cache"] = build_pdf(case, res)
-            st.success(f"Freigegeben am {case.workflow.released_at[:16].replace('T', ' ')} durch "
-                       f"{case.workflow.reviewer}.")
+            note = (f"Status: {case.workflow.status} – {case.workflow.released_at[:16].replace('T', ' ')} durch "
+                    f"{case.workflow.reviewer}.")
+            if case.workflow.status == WF_RELEASED:
+                st.success(note)
+            else:
+                st.warning(note + (" Der Bericht ist auf allen Seiten als simulierte Testdaten gekennzeichnet."
+                                   if case.workflow.status == WF_TEST else
+                                   " Die Einschränkungen stehen auf der ersten Seite; jede Folgeseite trägt den Vermerk."))
             st.download_button("PDF-Bericht herunterladen", data=st.session_state["pdf_cache"], file_name=base + ".pdf",
                                mime="application/pdf", type="primary", key="btn_pdf", icon=":material/download:",
                                on_click="ignore")

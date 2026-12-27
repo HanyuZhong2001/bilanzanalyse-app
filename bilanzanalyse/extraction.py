@@ -47,9 +47,8 @@ from .numbers import number_variants, parse_number
 from .pdf_reader import PdfDocument
 from .units import normalize_unit_text
 
-PROMPT_VERSION = "extraction_v2"
-SCHEMA_VERSION = "schema_v3"
-MAX_NOTE_PAGES = 12
+PROMPT_VERSION = "extraction_v3"
+SCHEMA_VERSION = "schema_v4"
 MAX_CHARS_PER_CALL = 160_000  # Textmengenbegrenzung je Aufruf
 
 FieldId = Literal[tuple(f.field_id for f in extraction_fields())]  # type: ignore[valid-type]
@@ -138,7 +137,7 @@ def build_user_content(doc: PdfDocument, pages: list[int], fields: list[FieldDef
             break
         used += len(text)
         blocks.append(f'<seite pdf="{p}" gedruckt="{printed}">\n{text}\n</seite>')
-    stage_label = "Haupttabellen" if stage == STAGE_MAIN else "Anhang"
+    stage_label = "Haupttabellen" if stage == STAGE_MAIN else "Anhang" + (stage[len(STAGE_NOTES):] or "")
     head = (f"Stufe: {stage_label}. Dokument: {doc.filename} ({doc.page_count} PDF-Seiten). Die folgenden "
             f"{len(blocks)} Seiten wurden per Textsuche ausgewählt.\n\nGesuchte Positionen:\n{flist}\n\n")
     return head + "\n\n".join(blocks), used
@@ -163,49 +162,6 @@ def call_model(user_content: str, client=None, provider=None) -> tuple[Extractio
     if info.get("provider") == config.PROVIDER_SAIA:
         info["format_version"] = FORMAT_PROMPT_VERSION
     return parsed, info
-
-
-# --------------------------------------------------------------------------
-# Anhangseiten suchen
-# --------------------------------------------------------------------------
-NOTES_START = re.compile(r"(konzernanhang|anhang zum konzernabschluss|notes to the consolidated)", re.I)
-
-
-def select_note_pages(doc: PdfDocument, fields: list[FieldDef], exclude: list[int],
-                      max_pages: int = MAX_NOTE_PAGES) -> tuple[list[int], list[dict]]:
-    """Bewertet alle Seiten nach den Suchbegriffen der offenen Anhangfelder (deterministisch)."""
-    scores = []
-    for p in range(1, doc.page_count + 1):
-        if p in exclude:
-            continue
-        low = doc.page_text(p).lower()
-        if len(low) < 200:
-            continue
-        hit_fields = []
-        score = 0
-        for f in fields:
-            hits = sum(1 for h in f.hints if h.lower() in low)
-            if hits >= min(2, len(f.hints)) and hits:
-                hit_fields.append(f.field_id)
-                score += hits
-        if not hit_fields:
-            continue
-        digits = len(re.findall(r"\d[\d.,]{2,}", low))
-        score += min(digits, 60) / 20
-        if NOTES_START.search(low):
-            score += 1
-        scores.append({"pdf_page": p, "score": round(score, 1), "fields": hit_fields})
-    scores.sort(key=lambda s: -s["score"])
-    chosen: list[int] = []
-    covered: dict[str, int] = {}
-    for s in scores:  # zuerst Abdeckung je Feld (max. 2 Seiten je Feld), dann Rest nach Score
-        if len(chosen) >= max_pages:
-            break
-        if any(covered.get(f, 0) < 2 for f in s["fields"]):
-            chosen.append(s["pdf_page"])
-            for f in s["fields"]:
-                covered[f] = covered.get(f, 0) + 1
-    return sorted(chosen), scores[:40]
 
 
 # --------------------------------------------------------------------------
@@ -273,6 +229,13 @@ def result_to_values(doc: PdfDocument, src: SourceDocument, result: ExtractionOu
         if check == CHECK_NOT_FOUND:
             status = STATUS_UNCLEAR
             notes.append("Betrag nicht auf der angegebenen PDF-Seite gefunden.")
+        for problem in instrument_problems(doc, item):
+            status = STATUS_UNCLEAR
+            notes.append(problem)
+        if is_component(item):
+            status = STATUS_UNCLEAR
+            notes.append("Vermutlich nur ein Teilbetrag (einzelne Einheit bzw. eine von mehreren Wertminderungen), "
+                         "nicht der Konzernbetrag. Bitte prüfen.")
         if fdef and fdef.is_amount and cur and case_cur and cur != case_cur:
             status = STATUS_UNCLEAR
             notes.append(f"Abweichende Währung '{item.unit_as_printed}' – keine Umrechnung.")
@@ -288,6 +251,60 @@ def result_to_values(doc: PdfDocument, src: SourceDocument, result: ExtractionOu
             evidence_check=check, note=" ".join(notes).strip(),
         ))
     return values, warnings
+
+
+_ONLY_GOODWILL = re.compile(r"geschäfts- oder firmenwert|goodwill", re.I)
+_MORE_AMOUNTS = re.compile(r"\b(zusätzlich|weitere|daneben|außerdem)\b[^.]*wertminderung", re.I)
+_COMPONENT = re.compile(r"zahlungsmittelgenerierende\w*\s+einheit|cash[- ]generating unit", re.I)
+
+
+def is_component(item: ItemOut) -> bool:
+    """Teilbetrag statt Konzernbetrag: Goodwill einer einzelnen Einheit bzw. nur eine von mehreren Wertminderungen."""
+    if item.availability != "wert":
+        return False
+    if item.field_id == "goodwill":
+        return bool(_COMPONENT.search(f"{item.label_original or ''} {item.evidence or ''}"))
+    if item.field_id == "wertminderungen_av":
+        return bool(_ONLY_GOODWILL.search(item.label_original or "") or _MORE_AMOUNTS.search(item.note or ""))
+    return False
+
+
+_MIXED_TOTAL = re.compile(r"^\W*(zu fortgeführten anschaffungskosten|andere finanzielle verbindlichkeiten|finanzielle "
+                          r"(vermögenswerte|verbindlichkeiten)( \(ac\))?$|summe|gesamt|insgesamt)|lieferungen und leistungen|"
+                          r"leasing|zahlungsmittel", re.I)
+
+
+def instrument_problems(doc: PdfDocument, item: ItemOut) -> list[str]:
+    """Jahr und Abgrenzung bei Buchwert/Zeitwert-Angaben technisch prüfen (Hinweis, keine Korrektur)."""
+    if not item.field_id.startswith(("finverb_", "finverm_")) or item.availability != "wert":
+        return []
+    out = []
+    lines = [ln for ln in doc.page_text(item.pdf_page).splitlines() if "geschäftsbericht" not in _norm(ln)] \
+        if 1 <= item.pdf_page <= doc.page_count else []
+    years = {int(y) for y in re.findall(r"(?<!\d)(20\d{2})(?!\d)", "\n".join(lines))}
+    if years and item.fiscal_year not in years:
+        out.append(f"Jahr prüfen: Die Tabelle auf PDF-S. {item.pdf_page} nennt {', '.join(map(str, sorted(years)))}, "
+                   f"nicht {item.fiscal_year}.")
+    if _MIXED_TOTAL.search(_norm(item.label_original)):
+        out.append("Abgrenzung prüfen: Die Zeile kann Forderungen, Lieferantenverbindlichkeiten, Zahlungsmittel oder Leasing "
+                   "enthalten.")
+    return out
+
+
+def check_instrument_pairs(case: AnalysisCase) -> None:
+    """Buchwert und Zeitwert müssen aus derselben Zeile derselben Tabelle stammen."""
+    for prefix in ("finverb_lang", "finverb_kurz", "finverm_ac"):
+        for y in {v.fiscal_year for v in case.values}:
+            b, f = case.get(f"{prefix}_buchwert", y), case.get(f"{prefix}_zeitwert", y)
+            if b is None or f is None or b.value_original is None or f.value_original is None:
+                continue
+            if (b.pdf_page, _norm(b.label_original or "")) != (f.pdf_page, _norm(f.label_original or "")) \
+                    or b.unit != f.unit:
+                for v in (b, f):
+                    if "nicht aus derselben Zeile" not in v.note:
+                        v.note = (v.note + " Buchwert und Zeitwert nicht aus derselben Zeile/Seite/Einheit – Paar "
+                                           "prüfen.").strip()
+                        v.status = STATUS_UNCLEAR
 
 
 def unit_count(text: str) -> str:
@@ -350,7 +367,11 @@ def merge_values(case: AnalysisCase, new: list[ExtractedValue], primary: bool) -
                 nv.note = (nv.note + " Aus dem Vorjahresbericht ergänzt.").strip()
             case.values.append(nv)
             continue
-        if cur.availability == AV_MISSING and cur.corrected_value is None:
+        upgrade = (cur.availability == AV_NOT_SEPARATE and nv.availability == AV_VALUE and primary
+                   and nv.field_id in ("goodwill", "abschreibungen_netto"))  # Anhang liefert den gesonderten Betrag
+        upgrade = upgrade or (cur.field_id == "goodwill" and cur.status == STATUS_UNCLEAR and primary
+                              and nv.availability == AV_VALUE and nv.status != STATUS_UNCLEAR)
+        if (cur.availability == AV_MISSING or upgrade) and cur.corrected_value is None:
             case.values[case.values.index(cur)] = nv
             if not primary:
                 nv.note = (nv.note + " Aus dem Vorjahresbericht ergänzt (im aktuellen Bericht nicht enthalten).").strip()
@@ -364,6 +385,15 @@ def merge_values(case: AnalysisCase, new: list[ExtractedValue], primary: bool) -
     return msgs
 
 
+def _company(name: str) -> str:
+    """Firmenname ohne Schreibvarianten der Rechtsform („Aktiengesellschaft“ = „AG“)."""
+    s = _norm(name)
+    for long, short in (("aktiengesellschaft", "ag"), ("kommanditgesellschaft auf aktien", "kgaa"),
+                        ("societas europaea", "se"), ("und co", "& co")):
+        s = s.replace(long, short)
+    return re.sub(r"[^\wäöüß&]+", " ", re.sub(r"\b(konzern|group|gruppe)\b", " ", s)).strip()
+
+
 def _merge_meta(case: AnalysisCase, key: str, value: Optional[str], confident: bool, source: str) -> None:
     mf = case.meta[key]
     if mf.source == "manuell":
@@ -371,6 +401,9 @@ def _merge_meta(case: AnalysisCase, key: str, value: Optional[str], confident: b
     if value is None:
         if mf.value:
             mf.note = (mf.note + " KI-Extraktion: keine Angabe.").strip()
+        return
+    if key == "company" and mf.value and _company(mf.value) == _company(value):
+        mf.value, mf.source, mf.uncertain = value, source + " + Heuristik übereinstimmend", not confident
         return
     if mf.value and _norm(mf.value) != _norm(value):
         mf.note = f"Heuristik: '{mf.value}', KI: '{value}'. Bitte prüfen."
@@ -385,5 +418,5 @@ def _merge_meta(case: AnalysisCase, key: str, value: Optional[str], confident: b
 
 
 __all__ = ["ExtractionError", "ExtractionOut", "StageRun", "build_user_content", "call_model", "cache_key",
-           "select_note_pages", "result_to_values", "apply_meta", "fill_missing", "merge_values", "STAGE_MAIN",
+           "result_to_values", "check_instrument_pairs", "apply_meta", "fill_missing", "merge_values", "STAGE_MAIN",
            "STAGE_NOTES", "fields_for_stage", "PROMPT_VERSION"]

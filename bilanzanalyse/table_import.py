@@ -19,6 +19,7 @@ import io
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 from typing import Optional
 
 import pandas as pd
@@ -228,5 +229,5 @@ def import_table(data: bytes, filename: str) -> TableImport:
 
 def first_year_guess(case: Optional[AnalysisCase]) -> tuple[int, int]:
     t = case.latest_year() if case else None
-    t = t or 2025
+    t = t or date.today().year - 1   # nur Spaltenköpfe der leeren Vorlage
     return (t - 1, t)

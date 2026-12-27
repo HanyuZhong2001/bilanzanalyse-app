@@ -287,7 +287,7 @@ class SaiaPipelineTests(unittest.TestCase):
 
         data = GB.read_bytes()
         case, doc = pipeline.new_case_from_pdf(data, GB.name)
-        post = FakeHttp([FakeResp(200, chat_body(VALID_JSON))] * 6)
+        post = FakeHttp([FakeResp(200, chat_body(VALID_JSON))] * 8)
         prov = provider(post)
         cache: dict = {}
         self.assertTrue(pipeline.run_ai_extraction(case, doc, client=prov, cache=cache))
@@ -305,7 +305,7 @@ class SaiaPipelineTests(unittest.TestCase):
         self.assertTrue(pipeline.run_ai_extraction(case2, doc, client=prov, cache=cache))
         self.assertEqual(len(post.calls), n)
         # anderes Modell -> neuer Cache-Schlüssel
-        post2 = FakeHttp([FakeResp(200, chat_body(VALID_JSON))] * 6)
+        post2 = FakeHttp([FakeResp(200, chat_body(VALID_JSON))] * 8)
         case3, _ = pipeline.new_case_from_pdf(data, GB.name)
         pipeline.run_ai_extraction(case3, doc, client=SaiaProvider(api_key=SECRET, model="qwen3-30b-a3b-instruct-2507",
                                                                    http_post=post2, sleep=lambda s: None), cache=cache)

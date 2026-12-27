@@ -7,8 +7,8 @@ from typing import Optional
 import streamlit as st
 
 from ..calc.structure import Control, Line
-from ..fmt import amount
-from ..models import MODE_DEMO, MODE_TABLE, MODE_TEST, AnalysisCase
+from ..fmt import amount, control_texts
+from ..models import MODE_TABLE, AnalysisCase
 
 
 def apply_delta(records: list[dict], delta: dict, columns: list[str]) -> list[dict]:
@@ -34,16 +34,24 @@ def show_messages(case: AnalysisCase, limit: int = 8) -> None:
 def mode_banner(case: Optional[AnalysisCase]) -> None:
     if case is None:
         return
-    if case.mode == MODE_DEMO:
-        st.markdown('<div class="ba-demobanner">Demofall adidas 2024 – hinterlegte Beispieldaten. Keine PDF-Extraktion, '
-                    'kein API-Aufruf. Berechnet mit demselben Rechenkern wie eigene Berichte.</div>',
+    if case.is_demo:
+        title = escape((case.demo_info or {}).get("titel") or "Demofall adidas 2024 – hinterlegte Beispieldaten")
+        st.markdown(f'<div class="ba-demobanner">{title}. Keine PDF-Extraktion, kein API-Aufruf. Berechnet mit demselben Rechenkern wie eigene Berichte.</div>',
                     unsafe_allow_html=True)
     elif case.mode == MODE_TABLE:
-        st.markdown('<div class="ba-demobanner">Rohwerte aus Excel-/CSV-Vorlage importiert – keine PDF-Extraktion, '
-                    'keine Originalbelege aus dem Bericht.</div>', unsafe_allow_html=True)
-    elif case.mode == MODE_TEST:
+        st.markdown('<div class="ba-demobanner">Rohwerte aus Datei importiert (Excel/CSV/JSON) – keine PDF-Extraktion; '
+                    'Fundstelle = Zelle bzw. Pfad der Datei.</div>', unsafe_allow_html=True)
+    elif case.is_test_data:
         st.markdown('<div class="ba-testbanner">TESTDATENSATZ – simulierte Werte eines fiktiven Unternehmens.</div>',
                     unsafe_allow_html=True)
+
+
+def status_card(status: list[tuple[str, str, str]]) -> None:
+    """Vier getrennte Angaben: Daten, menschliche Prüfung, Bearbeitung/Freigabe, Betriebsart."""
+    colors = {"ok": "#1b7f3b", "offen": "#a15c00", "hinweis": "#6b3fa0"}
+    cells = "".join(f'<div style="flex:1 1 170px"><div class="ba-note">{escape(k)}</div>'
+                    f'<div style="font-weight:600;color:{colors[c]}">{escape(v)}</div></div>' for k, v, c in status)
+    st.markdown(f'<div style="display:flex;flex-wrap:wrap;gap:.8rem">{cells}</div>', unsafe_allow_html=True)
 
 
 def lines_table(by_year: dict[int, list[Line]], unit: str) -> str:
@@ -64,7 +72,8 @@ def lines_table(by_year: dict[int, list[Line]], unit: str) -> str:
         for y in years:
             match = next((x for x in by_year[y] if x.label == label), None)
             v = match.amount if match else None
-            cells.append(f"<td>{escape(amount(v)) if v is not None else ('' if ln.kind == 'hinweis' else '–')}</td>")
+            empty = (match.open_text if match else "") or ("" if ln.kind == "hinweis" else "–")
+            cells.append(f"<td>{escape(amount(v) if v is not None else empty)}</td>")
             if match and match.note and match.note not in notes:
                 notes.append(match.note)
         if ln.counter:
@@ -72,20 +81,20 @@ def lines_table(by_year: dict[int, list[Line]], unit: str) -> str:
         cls = {"summe": "ba-sum", "rest": "ba-rest", "korrektur": "ba-korr", "hinweis": "ba-hint"}.get(ln.kind, "")
         txt = escape(label) + (f'<div class="ba-note">{escape(" · ".join(notes))}</div>' if notes else "")
         body.append(f'<tr class="{cls}"><td>{txt}</td>{"".join(cells)}</tr>')
-    return (f'<table class="ba-table"><thead><tr><th>in {escape(unit)}</th>{head}</tr></thead>'
-            f'<tbody>{"".join(body)}</tbody></table>')
+    return (f'<div class="ba-scroll"><table class="ba-table"><thead><tr><th>in {escape(unit)}</th>{head}</tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>')
 
 
 def controls_table(controls: list[Control]) -> str:
     rows = []
     for c in controls:
         color = {"erfüllt": "#1b7f3b", "nicht erfüllt": "#b00020"}.get(c.state, "#8a94a6")
-        diff = "–" if c.diff is None else (f"{c.diff:+.6f}" if c.tolerance < 1e-6 else f"{c.diff:+.1f}").replace(".", ",")
+        diff, tol = control_texts(c)
         rows.append(f"<tr><td>{escape(c.name)}{'<div class=ba-note>' + escape(c.note) + '</div>' if c.note else ''}</td>"
-                    f"<td>{diff}</td><td>±{str(c.tolerance).replace('.', ',')}</td>"
+                    f"<td>{diff}</td><td>{tol}</td>"
                     f"<td style='color:{color};font-weight:600'>{c.state}</td></tr>")
-    return ('<table class="ba-table"><thead><tr><th>Kontrolle</th><th>Differenz</th><th>Toleranz</th><th>Ergebnis</th>'
-            f'</tr></thead><tbody>{"".join(rows)}</tbody></table>')
+    return ('<div class="ba-scroll"><table class="ba-table"><thead><tr><th>Kontrolle</th><th>Differenz</th><th>Toleranz</th><th>Ergebnis</th>'
+            f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
 def note(text: str) -> None:

@@ -8,7 +8,7 @@ Dokumentierte Beispielzuordnungen:
 - Umbuchungen nach den Standardregeln des Formelblatts (Abschnitt 3) mit Status „übernommen“ als
   Beispielzuordnung (entspricht Emmas Excel-Analyse).
 - Anleihen-Buch-/Zeitwerte als Pflichtangaben zu stillen Reserven/Lasten (Vorgabe Dozent 18.12.2026, wie Excel).
-- Branchendatensatz: Textilien, Bundesbank Mai 2025 (Formelblatt Abschnitt 6, Beispielwahl).
+- Kein Branchendatensatz vorbelegt: Die App schlägt vor, der Mensch wählt und bestätigt in Schritt 3.
 Soll-Kennzahlen (Referenzwerte) werden hier nicht geladen.
 """
 from __future__ import annotations
@@ -36,7 +36,6 @@ from ..models import (
 
 DEMO_TITLE = "Demofall adidas 2024 – hinterlegte Beispieldaten"
 CSV_NAME = "adidas_2024_rohwerte.csv"
-DEMO_DATASET = "bbk-2025-05-textil-ge50"
 
 
 def _printed_pages(quelle: str, year: int) -> str:
@@ -47,6 +46,7 @@ def _printed_pages(quelle: str, year: int) -> str:
 
 
 def build_demo_case() -> AnalysisCase:
+    title = DEMO_TITLE
     raw = resources.files("bilanzanalyse.demo").joinpath(CSV_NAME).read_bytes()
     doc_hash = hashlib.sha256(raw).hexdigest()
     rows = list(csv.DictReader(raw.decode("utf-8").splitlines(), delimiter=";"))
@@ -57,7 +57,7 @@ def build_demo_case() -> AnalysisCase:
         meta[key].value, meta[key].source, meta[key].uncertain = val, "Demofall (hinterlegt)", False
     doc = SourceDocument("demo-csv", CSV_NAME, doc_hash, "hinterlegte Beispieldaten")
     case = AnalysisCase(case_id="demo-adidas-2024", doc_hash=doc_hash, filename=CSV_NAME, mode=MODE_DEMO, meta=meta,
-                        documents=[doc], industry_dataset=DEMO_DATASET)
+                        documents=[doc],)
     for row in rows:
         src_id = row["feld_id"]
         for year in (2022, 2023, 2024):
@@ -107,12 +107,15 @@ def build_demo_case() -> AnalysisCase:
     for rc in case.reclassifications:
         rc.decision_note = "dokumentierte Beispielzuordnung des Demofalls"
     case.demo_info = {
-        "titel": DEMO_TITLE,
+        "titel": title,
         "rohdaten": f"{CSV_NAME} (SHA-256 {doc_hash[:16]}…)",
         "hinweis": "Werte mit gedruckten Seitenangaben des adidas-Geschäftsberichts 2024; keine PDF-Extraktion. "
-                   "Umbuchungen und Branchenwahl sind dokumentierte Beispielzuordnungen. Stille Reserven/Lasten der "
+                   "Umbuchungen sind dokumentierte Beispielzuordnungen. Stille Reserven/Lasten der "
                    "Anleihen sind angesetzt; für finanzielle Vermögenswerte enthalten die Beispieldaten keine Angaben "
                    "(daher vorläufig).",
     }
-    case.messages.append(("info", f"{DEMO_TITLE} geladen – ohne API-Aufruf."))
+    hint = ("adidas-Geschäftsbericht 2024, Anhang Ziff. 28: Tabelle auf S. 474–476; Text zu kurzen Laufzeiten (Zeitwert = "
+            "Buchwert) auf S. 477.")
+    case.search_hints = {f: hint for f in ("finverm_ac_buchwert", "finverm_ac_zeitwert")}
+    case.messages.append(("info", f"{title} geladen – ohne API-Aufruf."))
     return case

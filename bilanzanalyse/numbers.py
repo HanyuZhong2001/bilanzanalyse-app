@@ -15,9 +15,13 @@ EMPTY_MARKERS = {"", "-", "–", "—", "−", "n.a.", "n/a", "k.a.", "x"}
 
 def detect_decimal_convention(texts: list[str]) -> str:
     """'de' (1.234,5) oder 'en' (1,234.5) anhand eindeutiger Zahlenmuster."""
-    joined = "\n".join(texts)
-    de = len(re.findall(r"\b\d{1,3}(?:\.\d{3})+,\d+\b", joined)) + len(re.findall(r"\b\d+,\d{1,2}\b", joined))
-    en = len(re.findall(r"\b\d{1,3}(?:,\d{3})+\.\d+\b", joined)) + len(re.findall(r"\b\d+\.\d{1,2}\b(?!\.)", joined))
+    joined = re.sub(r"\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\b(\.(\d{4}|\d{2})?)?", " ", "\n".join(texts))  # Datumsangaben
+    de = len(re.findall(r"\b[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?\b", joined)) + len(re.findall(r"\b\d+,\d{1,2}\b", joined))
+    en = len(re.findall(r"\b[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?\b", joined)) \
+        + len(re.findall(r"\b\d+\.\d{1,2}\b(?!\.)", joined))
+    ungrouped = {c for c in ",." if re.search(rf"\b(?!(?:19|20)\d\d\b)\d{{4,}}\{c}\d", joined)}   # „1431,000“: eindeutig dezimal
+    if len(ungrouped) == 1:
+        return "de" if "," in ungrouped else "en"
     return "en" if en > de * 1.5 else "de"
 
 

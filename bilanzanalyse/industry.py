@@ -89,7 +89,7 @@ DIFFERENCES: dict[str, list[str]] = {
     "F5": ["Langfristig verfügbares Kapital der Bundesbank: Eigenmittel + Pensionsrückstellungen + langfristige "
            "Verbindlichkeiten (ohne sonstige langfristige Rückstellungen); Kurs: EK + gesamtes langfristiges FK.",
            "Anlagevermögen der Bundesbank enthält Beteiligungen einschließlich Goodwill; Kurs-AV ohne Goodwill."],
-    "E1": ["Branchenfaktor aus den Umsatzaggregaten des vergleichbaren Kreises (keine Kombination von Quartilen)."],
+    "E1": ["Branchenveränderung aus den Umsatzaggregaten des vergleichbaren Kreises (keine Kombination von Quartilen)."],
     "E2": ["Bundesbank: Zinsaufwendungen in % der Gesamtleistung; Kurs (UKV): Umsatz als Näherung der Gesamtleistung."],
     "E3": ["Kurs-Nenner: Strukturbilanzsumme; Bundesbank: berichtigte Bilanzsumme."],
     "E4": ["Weitgehend gleiche Abgrenzung (Ergebnis vor Gewinnsteuern / Umsatz)."],
@@ -101,6 +101,9 @@ GENERAL_LIMITS = [
 ]
 
 # Kurskennzahl -> Vergleichsergebnis (je Kennzahl genau eine Definition)
+# Kennzahlen, deren Bundesbank-Definition wesentlich abweicht (siehe DIFFERENCES): nur eingeschränkt vergleichbar
+MATERIAL_DIFFERENCE = {"F1", "F2", "F3", "F5", "E3"}
+LIMITED_NOTE = "eingeschränkt vergleichbar"
 COMPARE_METRICS = [
     ("eigenkapitalquote_bereinigt", "F1"), ("liquiditaet_2_formelblatt", "F2"), ("schuldentilgungsfaehigkeit", "F3"),
     ("kundenziel", "F4"), ("anlagedeckung", "F5"), ("umsatzveraenderung", "E1"), ("zinsaufwandsquote", "E2"),
@@ -122,6 +125,7 @@ class Comparison:
     comparability: str             # "eingeschränkt" / "nicht verfügbar"
     limits: list[str]
     year_gap: Optional[int] = None
+    limited: bool = False            # Definition weicht wesentlich ab
     judgement: Optional[str] = None  # besser/schlechter als die Branche (Arbeitshypothese), sonst None
 
 
@@ -134,6 +138,11 @@ def judge(company: Optional[MetricResult], ref: Optional[RefValue], hypothesis: 
     if hypothesis == "↓":
         return J_BETTER if company.value <= ref.value else J_WORSE
     return None
+
+
+def active_dataset(case) -> Optional[str]:
+    """Der vom Menschen bestätigte Datensatz – einzige Quelle für Oberfläche, Texte und PDF. Sonst None."""
+    return case.industry_dataset if case.industry_confirmed and case.industry_dataset in load_datasets() else None
 
 
 def compare(result: AnalysisResult, dataset_id: Optional[str]) -> list[Comparison]:
@@ -163,7 +172,7 @@ def compare(result: AnalysisResult, dataset_id: Optional[str]) -> list[Compariso
             if mr is not None and mr.available:
                 dist = mr.value - ref.value
             out.append(Comparison(metric_id, key, y, mr, ref, dist, "eingeschränkt", limits, gap,
-                                  judge(mr, ref, md.hypothesis)))
+                                  key in MATERIAL_DIFFERENCE, judge(mr, ref, md.hypothesis)))
     return out
 
 
@@ -187,7 +196,7 @@ def distance_text(c: Comparison) -> str:
         return "–"
     m = METRIC_BY_ID.get(c.metric_id)
     if m is not None and m.unit == UNIT_FACTOR:
-        return f"{c.distance:+.4f}".replace(".", ",") + " (Faktor)"
+        return f"{c.distance * 100:+.1f}".replace(".", ",") + " PP"
     return f"{c.distance * 100:+.1f}".replace(".", ",") + " PP"
 
 

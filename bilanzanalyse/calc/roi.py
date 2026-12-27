@@ -55,14 +55,14 @@ def build_roi(inp: Inputs, year: int, s: StructureResult, sp: SplitResult, profi
     ekr, ekq = _q(a, ek), _q(ek, sbs)
     n = t.nodes
     n.append(Node("roi", "ROI", roi, "quote", "A / SBS", hypothesis="↑"))
-    n.append(Node("ur", "Umsatzrentabilität (= E5)", ur, "quote", "A / Umsatz", parent="roi", hypothesis="↑"))
+    n.append(Node("ur", "Umsatzrentabilität (bereinigt)", ur, "quote", "A / Umsatz", parent="roi", hypothesis="↑"))
     n.append(Node("ku", "Kapitalumschlag", ku, "faktor", "Umsatz / SBS", parent="roi", hypothesis="↑"))
     ekr_note = "Baumgröße A/EK (vor Zinsen); nicht gleich E8 = (A+B)/EK"
     if ek is not None and ek < 0:
         ekr_note += "; EK negativ – nicht wie üblich interpretierbar"
     n.append(Node("ekr", "EK-Rentabilität (Baum)", ekr, "quote", "A / EK", note=ekr_note, parent="roi",
                   hypothesis="↑"))
-    n.append(Node("ekq", "EK-Quote (= F1)", ekq, "quote", "EK / SBS", parent="roi", hypothesis="↑"))
+    n.append(Node("ekq", "EK-Quote (bereinigt)", ekq, "quote", "EK / SBS", parent="roi", hypothesis="↑"))
     # rechter Ast: Erfolg
     n.append(Node("a", "Topf A (ordentlicher Betriebserfolg)", a, "betrag", "Betriebsleistung − Betriebsaufwand (bereinigt)",
                   "betrag", sp.state_label if sp.n_proposed else "", parent="ur"))

@@ -18,6 +18,28 @@ def amount(x: Optional[float], decimals: int = 0) -> str:
     return "–" if x is None else de(x, decimals)
 
 
+def growth_text(factor: float) -> str:
+    """Umsatzfaktor t/t−1 als Veränderung in % mit Vorzeichen (gerechnet wird unverändert mit dem Faktor)."""
+    g = (factor - 1) * 100
+    return f"{'+' if round(g, 1) > 0 else ''}{de(g, 1)} %".replace("-", "−")
+
+
+def ref_value(ref) -> str:
+    """Branchenwert wie die Kennzahl anzeigen: Quoten in %, Umsatzveränderung als Wachstum in %."""
+    return growth_text(ref.value) if ref.unit == "Faktor" else f"{ref.printed} %"
+
+
+def control_texts(c) -> tuple[str, str]:
+    """Differenz und Toleranz einer Rechenkontrolle in lesbarer Form (rein technische Toleranz = „exakt“)."""
+    exact = c.tolerance < 1e-6
+    tol = "exakt" if exact else "±" + f"{c.tolerance:g}".replace(".", ",") + " Mio."
+    if c.diff is None:
+        return "–", tol
+    if exact:
+        return ("0" if c.ok else f"{c.diff:+.6f}".replace(".", ",")), tol
+    return ("0" if round(c.diff, 1) == 0 else f"{c.diff:+.1f}".replace(".", ",")), tol
+
+
 def metric_value(m: Optional[MetricResult], short: bool = False) -> str:
     if m is None:
         return "–"
@@ -26,9 +48,7 @@ def metric_value(m: Optional[MetricResult], short: bool = False) -> str:
     if m.unit == UNIT_QUOTE:
         txt = de(m.value * 100, 2) + " %"
     elif m.unit == UNIT_FACTOR:
-        txt = de(m.value, 4)
-        if m.growth is not None and not short:
-            txt += f" (Wachstum {de(m.growth * 100, 2)} %)"
+        txt = growth_text(m.value) + ("" if short else f" (Faktor {de(m.value, 4)})")
     elif m.unit == UNIT_DAYS:
         txt = de(m.value, 1) + " Tage"
     elif m.unit == UNIT_YEARS:
@@ -41,7 +61,7 @@ def metric_value(m: Optional[MetricResult], short: bool = False) -> str:
 
 
 def metric_change(cur: Optional[MetricResult], prev: Optional[MetricResult]) -> str:
-    """Veränderung: Quoten in Prozentpunkten, Faktoren absolut. Nur bei gleicher Basis/Variante."""
+    """Veränderung: Quoten und Umsatzveränderung in Prozentpunkten. Nur bei gleicher Basis/Variante."""
     if not cur or not prev or not cur.available or not prev.available:
         return "–"
     if cur.variant != prev.variant:
@@ -51,6 +71,8 @@ def metric_change(cur: Optional[MetricResult], prev: Optional[MetricResult]) -> 
     d = cur.value - prev.value
     if cur.unit == UNIT_QUOTE:
         return f"{'+' if d >= 0 else ''}{de(d * 100, 2)} PP"
+    if cur.unit == UNIT_FACTOR:
+        return f"{'+' if d >= 0 else ''}{de(d * 100, 1)} PP"
     return f"{'+' if d >= 0 else ''}{de(d, 4)}"
 
 

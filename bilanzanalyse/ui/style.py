@@ -5,7 +5,7 @@ from html import escape
 
 import streamlit as st
 
-from ..models import MODE_TEST, STATUS_COLORS, STATUS_LABELS, AnalysisCase
+from ..models import STATUS_COLORS, STATUS_LABELS, AnalysisCase
 
 CSS = """
 <style>
@@ -46,8 +46,13 @@ table.ba-table tr.ba-sum td { font-weight:600; }
 table.ba-table tr.ba-rest td { background:#fff4e5; }
 table.ba-table tr.ba-korr td:first-child { padding-left:1.1rem; }
 table.ba-table tr.ba-hint td { color: var(--ba-muted); font-size:.8rem; }
-.ba-scroll { overflow-x:auto; }
-table.ba-table td.ba-nw { white-space:nowrap; }
+.ba-scroll, div[data-testid="stVegaLiteChart"] { overflow-x:auto; }
+.ba-scroll { container-type:inline-size; }
+@container (max-width:360px) {
+  table.ba-table th, table.ba-table td { padding:4px 5px; font-size:.78rem; overflow-wrap:anywhere; }
+  table.ba-table td:not(:first-child), table.ba-table th:not(:first-child) { white-space:nowrap; }
+}
+table.ba-table td.ba-nw, .ba-nw { white-space:nowrap; }
 /* schmale Fenster: Seitenleiste überdeckt den Inhalt nicht dauerhaft, Inhalt nutzt die volle Breite */
 @media (max-width: 900px) {
   .block-container { padding-left: 1rem !important; padding-right: 1rem !important; }
@@ -77,12 +82,12 @@ def status_legend() -> None:
 
 
 def test_banner(case: AnalysisCase | None) -> None:
-    if case is not None and case.mode == MODE_TEST:
+    if case is not None and case.is_test_data:
         st.markdown('<div class="ba-testbanner">TESTDATENSATZ – simulierte Werte eines fiktiven Unternehmens, '
                     'keine Extraktion aus einem PDF.</div>', unsafe_allow_html=True)
 
 
-def sidebar_header(case: AnalysisCase | None, steps=None) -> None:
+def sidebar_header(case: AnalysisCase | None, steps=None, status=None) -> None:
     with st.sidebar:
         st.markdown('<div class="ba-brand">Bilanzanalyse</div>'
                     '<div class="ba-sub">Analysevorschlag zur fachlichen Prüfung</div>', unsafe_allow_html=True)
@@ -93,7 +98,12 @@ def sidebar_header(case: AnalysisCase | None, steps=None) -> None:
         m = case.meta
         progress = ""
         if steps:
-            progress = "<br>" + "<br>".join(f'{"✔" if s.done else "○"} {s.number} {escape(s.title)}' for s in steps)
+            marks = {"erledigt": "✔", "vorläufig": "◐", "offen": "○"}
+            progress = "<hr style='margin:.4rem 0;opacity:.3'>" + "<br>".join(
+                f'{marks[s.state_text]} {s.number} {escape(s.title)}'
+                + (" <span style='opacity:.75'>(vorläufig)</span>" if s.state_text == "vorläufig" else "") for s in steps)
+        state = "<br>".join(f"{escape(k)}: <b>{escape(v)}</b>" for k, v, _ in status) if status else \
+            f"Status: <b>{escape(case.workflow.status)}</b>"
         st.markdown(
             '<div class="ba-casebox">'
             f'<b>{escape(m["company"].value or "Unternehmen unklar")}</b><br>'
@@ -101,5 +111,5 @@ def sidebar_header(case: AnalysisCase | None, steps=None) -> None:
             f'Geschäftsjahr: <b>{escape(m["fiscal_year"].value or "?")}</b><br>'
             f'Einheit: {escape(case.unit_label())}<br>'
             f'<span style="opacity:.8">{escape("Demofall – hinterlegte Beispieldaten" if case.is_demo else case.filename)}'
-            f'</span><br>Status: <b>{escape(case.workflow.status)}</b>{progress}'
+            f'</span><hr style="margin:.4rem 0;opacity:.3">{state}{progress}'
             '</div>', unsafe_allow_html=True)
